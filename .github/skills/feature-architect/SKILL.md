@@ -1,4 +1,3 @@
-
 ---
 name: feature-architect
 description: Analyze new feature requests, inspect Rossete's repository documentation and ClickUp workspace, define system-level architecture, update OpenAPI contracts, and prepare implementation tasks for independent frontend and backend agents. Use whenever the user requests a new feature, capability, or significant change to Rossete.
@@ -100,3 +99,5 @@ Use the following approach:
 If sources conflict, identify the conflict and request clarification when it materially affects the design.
 
 Do not silently overwrite existing decisions.
+
+NOTE: Always check the SRS file "Rossete_Software_Requirements_Specification.md" to understand what the feature serves in the context of the system.
