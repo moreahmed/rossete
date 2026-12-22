@@ -27,6 +27,15 @@
 	</div>
 
 	<div class="rs-workspace-actions">
+		<a href={resolve('/worlds')} class="rs-workspace-action">
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				<circle cx="12" cy="12" r="8.5" />
+				<path
+					d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.3 3.6 8.5S14.4 18.1 12 20.5M12 3.5C9.6 5.9 8.4 8.8 8.4 12s1.2 6.1 3.6 8.5"
+				/>
+			</svg>
+			Browse Worlds
+		</a>
 		{#if data.session.isPlatformAdmin}
 			<a href={resolve('/admin/accounts')} class="rs-workspace-action">
 				<svg viewBox="0 0 24 24" aria-hidden="true">
@@ -37,16 +46,17 @@
 				</svg>
 				Manage accounts
 			</a>
-		{:else}
-			<div class="rs-workspace-hint">
-				<span class="rs-hint-icon" aria-hidden="true">i</span>
-				<p>
-					Sign in with an account that has the permissions you need. Ask an administrator if you
-					need access.
-				</p>
-			</div>
 		{/if}
 	</div>
+	{#if !data.session.isPlatformAdmin}
+		<div class="rs-workspace-hint">
+			<span class="rs-hint-icon" aria-hidden="true">i</span>
+			<p>
+				Create a World or open one you collaborate on. Ask a World owner if you need access to
+				another World.
+			</p>
+		</div>
+	{/if}
 </section>
 
 <style>
@@ -150,7 +160,9 @@
 	.rs-workspace-actions {
 		display: flex;
 		width: min(100%, 34rem);
+		flex-wrap: wrap;
 		justify-content: center;
+		gap: 0.75rem;
 		border-top: 1px solid rgb(206 220 232 / 13%);
 		margin-top: 1.25rem;
 		padding-top: 1.25rem;
@@ -196,6 +208,7 @@
 		max-width: 26rem;
 		align-items: flex-start;
 		gap: 0.65rem;
+		margin-top: 1rem;
 		color: var(--rs-muted-foreground);
 		font-size: 0.8rem;
 		line-height: 1.55;

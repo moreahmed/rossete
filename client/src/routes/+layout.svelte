@@ -1,6 +1,7 @@
 <script lang="ts">
 	import './layout.css';
 	import favicon from '#lib/assets/favicon.svg';
+	import WorldContextSwitcher from '#lib/components/WorldContextSwitcher.svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import type { LayoutProps } from './$types';
@@ -36,6 +37,22 @@
 						<rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
 					</svg>
 				</a>
+				{#if data.session.authenticated}
+					<a
+						href={resolve('/worlds')}
+						class="rs-rail-link"
+						aria-label="Worlds"
+						aria-current={page.url.pathname.startsWith('/worlds') ? 'page' : undefined}
+						title="Worlds"
+					>
+						<svg viewBox="0 0 24 24" aria-hidden="true">
+							<circle cx="12" cy="12" r="8.5" />
+							<path
+								d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.3 3.6 8.5S14.4 18.1 12 20.5M12 3.5C9.6 5.9 8.4 8.8 8.4 12s1.2 6.1 3.6 8.5"
+							/>
+						</svg>
+					</a>
+				{/if}
 				{#if data.session.isPlatformAdmin}
 					<a
 						href={resolve('/admin/accounts')}
@@ -64,7 +81,11 @@
 			<header class="rs-topbar">
 				<div class="rs-topbar-context">
 					<span class="rs-topbar-dot" aria-hidden="true"></span>
-					<span>{page.url.pathname.startsWith('/admin') ? 'Administration' : 'Workspace'}</span>
+					{#if data.session.authenticated && !page.url.pathname.startsWith('/admin')}
+						<WorldContextSwitcher />
+					{:else}
+						<span>{page.url.pathname.startsWith('/admin') ? 'Administration' : 'Workspace'}</span>
+					{/if}
 				</div>
 				<div class="rs-topbar-account">
 					{#if data.session.isPlatformAdmin}
@@ -168,7 +189,7 @@
 		stroke-width: 1.6;
 	}
 
-	.rs-rail-link:first-child svg rect {
+	.rs-rail-link[aria-label='Workspace'] svg rect {
 		fill: currentColor;
 		stroke: none;
 	}
@@ -206,6 +227,7 @@
 
 	.rs-topbar-context {
 		display: inline-flex;
+		min-width: 0;
 		align-items: center;
 		gap: 0.625rem;
 		color: rgb(224 233 240 / 64%);

@@ -6,9 +6,24 @@ import (
 	"sync"
 )
 
+// World role names from the SRS. Membership lifecycle and role management
+// remain owned by ROS-040/ROS-041; this feature reads roles but does not
+// mutate membership except for initial ownership on World creation.
+const (
+	RoleOwner  = "owner"
+	RoleAdmin  = "admin"
+	RoleEditor = "editor"
+	RoleViewer = "viewer"
+)
+
+const (
+	MembershipInvited = "invited"
+	MembershipActive  = "active"
+	MembershipRemoved = "removed"
+)
+
 // Membership is a World membership reference independent from the account
-// aggregate. Roles are intentionally represented as opaque role IDs here;
-// ROS-040/ROS-041 own role management.
+// aggregate. Roles are represented by their SRS role names.
 type Membership struct {
 	WorldID   string
 	AccountID string
@@ -16,11 +31,21 @@ type Membership struct {
 	Status    string
 }
 
-// Checker validates World visibility for an actor using membership data.
+// AccessStore is an optional persistent source of World visibility data used
+// by Checker. Repositories implement it so the account feature can validate
+// X-World-ID contexts against persisted Worlds and memberships.
+type AccessStore interface {
+	WorldExists(ctx context.Context, worldID string) (bool, error)
+	CanAccessWorld(ctx context.Context, actorID, worldID string) (bool, error)
+}
+
+// Checker validates World visibility for an actor using in-memory reference
+// data and, when configured, a persistent AccessStore.
 type Checker struct {
 	mu          sync.RWMutex
 	worlds      map[string]struct{}
 	memberships map[string]map[string]struct{}
+	store       AccessStore
 }
 
 func NewChecker() *Checker {
@@ -28,6 +53,14 @@ func NewChecker() *Checker {
 		worlds:      make(map[string]struct{}),
 		memberships: make(map[string]map[string]struct{}),
 	}
+}
+
+// SetStore configures a persistent access source consulted in addition to
+// in-memory seed data.
+func (c *Checker) SetStore(store AccessStore) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.store = store
 }
 
 func (c *Checker) AddWorld(worldID string) {
@@ -47,25 +80,38 @@ func (c *Checker) AddMember(worldID, accountID string) {
 }
 
 // WorldExists reports whether the World is known to the platform.
-func (c *Checker) WorldExists(_ context.Context, worldID string) (bool, error) {
+func (c *Checker) WorldExists(ctx context.Context, worldID string) (bool, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
 	_, ok := c.worlds[strings.ToLower(worldID)]
-	return ok, nil
+	store := c.store
+	c.mu.RUnlock()
+	if ok {
+		return true, nil
+	}
+	if store != nil {
+		return store.WorldExists(ctx, worldID)
+	}
+	return false, nil
 }
 
-// CanAccessWorld reports whether the World exists and the actor is a member.
-func (c *Checker) CanAccessWorld(_ context.Context, actorID, worldID string) (bool, error) {
+// CanAccessWorld reports whether the World exists and the actor has access.
+func (c *Checker) CanAccessWorld(ctx context.Context, actorID, worldID string) (bool, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	worldID = strings.ToLower(worldID)
-	if _, ok := c.worlds[worldID]; !ok {
-		return false, nil
+	worldKey := strings.ToLower(worldID)
+	_, worldKnown := c.worlds[worldKey]
+	members := c.memberships[worldKey]
+	isMember := false
+	if members != nil {
+		_, isMember = members[strings.ToLower(actorID)]
 	}
-	members, ok := c.memberships[worldID]
-	if !ok {
-		return false, nil
+	store := c.store
+	c.mu.RUnlock()
+
+	if worldKnown && isMember {
+		return true, nil
 	}
-	_, isMember := members[strings.ToLower(actorID)]
-	return isMember, nil
+	if store != nil {
+		return store.CanAccessWorld(ctx, actorID, worldID)
+	}
+	return false, nil
 }

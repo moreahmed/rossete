@@ -75,6 +75,13 @@ restored by reactivation.
 | `DELETE` | `/api/v1/admin/accounts/{accountId}` | Soft-remove (deactivate) idempotently (`204`) |
 | `POST` | `/api/v1/admin/accounts/{accountId}/activate` | Activate a pending account (`ETag`) |
 | `POST` | `/api/v1/admin/accounts/{accountId}/reactivate` | Reactivate a deactivated account (`ETag`) |
+| `GET` | `/api/v1/worlds` | List active Worlds visible to the caller with search and cursor pagination |
+| `POST` | `/api/v1/worlds` | Create a World owned by the authenticated account (`201`, `ETag`) |
+| `GET` | `/api/v1/worlds/deleted` | List deleted Worlds owned by or administratively visible to the caller |
+| `GET` | `/api/v1/worlds/{worldId}` | Retrieve a visible World (`ETag`) |
+| `PATCH` | `/api/v1/worlds/{worldId}` | Merge-patch World metadata/theme with `If-Match` optimistic concurrency (`ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}` | Soft-delete a World idempotently, retaining its content (`204`) |
+| `POST` | `/api/v1/worlds/{worldId}/restore` | Restore a soft-deleted World (`ETag`) |
 
 `/api/v1/auth/me` and `/api/v1/auth/logout` require any authenticated active account. All
 `/api/v1/admin/accounts` routes require either the `platform_admin` or `super_admin` platform role.
@@ -103,7 +110,12 @@ curl -s -X POST -H 'Authorization: Bearer <accessToken>' \
   'http://127.0.0.1:8080/api/v1/admin/accounts'
 ```
 
-The API contract is `../docs/contracts/openapi/ROS-001-user-accounts.yaml`.
+The API contracts are `../docs/contracts/openapi/ROS-001-user-accounts.yaml` and
+`../docs/contracts/openapi/ROS-002-worlds.yaml`.
+World routes require an authenticated active account and enforce World membership and role
+independently from platform roles (`super_admin` has explicit global administrative scope).
+World mutations accept `If-Match` version ETags and commit audit entries atomically; soft deletion
+keeps content references intact and restoration makes the World available again.
 Error responses use `{ "code", "message", "fieldErrors"?, "retryAfterSeconds"? }`.
 `X-Request-ID` is echoed and stored in audit entries.
 
@@ -117,13 +129,14 @@ and domain events.
 ```text
 cmd/server/                         process wiring, bootstrap, and graceful shutdown
 internal/features/accounts/         handlers, service, repository, auth, bootstrap, passwords, sessions, validation, tests
-internal/features/worlds/           World visibility/membership reference checker
+internal/features/worlds/           World handlers, service, repository, access checker, validation, tests
 internal/platform/config/            environment variable names and runtime configuration loader
 internal/platform/httpapi/          correlation ID, CORS, panic recovery
 internal/platform/httpx/            JSON/error HTTP helpers
 migrations/0001_create_accounts.sql canonical relational schema
 migrations/0002_account_credentials_and_sessions.sql super_admin role, audit World context, credential and refresh-session schema
 migrations/0003_allow_account_activation.sql account activation audit action
+migrations/0004_create_worlds.sql   World metadata, membership FK, and world audit actions
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account

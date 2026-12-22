@@ -59,6 +59,7 @@ func main() {
 	dbCancel()
 
 	repo := accounts.NewPostgresRepository(db)
+	worldRepo := worlds.NewPostgresRepository(db)
 
 	// Super-admin bootstrap is the only built-in provisioning path. It fails
 	// clearly when no super_admin exists and the deployment credentials are
@@ -75,17 +76,22 @@ func main() {
 
 	worldChecker := worlds.NewChecker()
 	worldChecker.AddWorld(demoWorldID)
+	worldChecker.SetStore(worldRepo)
 
 	publisher := &accounts.LogEventPublisher{Logger: logger}
 	service := accounts.NewService(repo, publisher, worldChecker)
 	service.SetSessionRevoker(authManager)
 	handler := accounts.NewHandler(service, authManager, logger)
 
+	worldService := worlds.NewService(worldRepo, &worlds.LogEventPublisher{Logger: logger})
+	worldHandler := worlds.NewHandler(worldService, authManager, logger)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	handler.Register(mux)
+	worldHandler.Register(mux)
 
 	root := httpapi.Correlation(
 		httpapi.Recover(logger)(

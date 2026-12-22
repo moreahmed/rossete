@@ -16,7 +16,7 @@ interface LoginResponse {
 		email: string;
 		displayName: string;
 		status: 'pending' | 'active' | 'deactivated';
-		platformRole: 'platform_admin' | 'user';
+		platformRole: 'platform_admin' | 'super_admin' | 'user';
 	};
 }
 
@@ -35,10 +35,10 @@ function safeRedirectTarget(url: URL): string | null {
 	return target;
 }
 
-export const load: PageServerLoad = async ({ parent }) => {
+export const load: PageServerLoad = async ({ parent, url }) => {
 	const { session } = await parent();
 	if (session.authenticated) {
-		redirect(303, session.isPlatformAdmin ? '/admin/accounts' : '/');
+		redirect(303, safeRedirectTarget(url) ?? (session.isPlatformAdmin ? '/admin/accounts' : '/'));
 	}
 	return {};
 };
@@ -114,7 +114,10 @@ export const actions: Actions = {
 
 			const target =
 				safeRedirectTarget(url) ??
-				(payload.account.platformRole === 'platform_admin' ? '/admin/accounts' : '/');
+				(payload.account.platformRole === 'platform_admin' ||
+				payload.account.platformRole === 'super_admin'
+					? '/admin/accounts'
+					: '/');
 			redirect(303, target);
 		}
 
