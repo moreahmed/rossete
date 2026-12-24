@@ -1,0 +1,501 @@
+package cards
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+)
+
+// PostgresRepository persists Cards, Card types, idempotency keys, and Card audit records.
+type PostgresRepository struct {
+	db *sql.DB
+}
+
+func NewPostgresRepository(db *sql.DB) *PostgresRepository {
+	return &PostgresRepository{db: db}
+}
+
+const cardColumns = `id, world_id, parent_document_id, name, aliases, type_id, subtype_id,
+	cover_image, properties, content_blocks, status, created_by, updated_by,
+	created_at, updated_at, deleted_at, version`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func nullableText(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return normalizeID(*value)
+}
+
+func nullableTime(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return value.UTC()
+}
+
+func jsonBytes(value any) ([]byte, error) {
+	return json.Marshal(value)
+}
+
+func nullableJSON(value any, present bool) (any, error) {
+	if !present {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return string(raw), nil
+}
+
+func (r *PostgresRepository) CreateCard(ctx context.Context, card Card, idempotency *IdempotencyRecord, audit AuditEntry) (Card, bool, error) {
+	aliasesJSON, err := jsonBytes(card.Aliases)
+	if err != nil {
+		return Card{}, false, err
+	}
+	propertiesJSON, err := jsonBytes(card.Properties)
+	if err != nil {
+		return Card{}, false, err
+	}
+	blocksJSON, err := jsonBytes(card.ContentBlocks)
+	if err != nil {
+		return Card{}, false, err
+	}
+	coverJSON, err := nullableJSON(card.CoverImage, card.CoverImage != nil)
+	if err != nil {
+		return Card{}, false, err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Card{}, false, err
+	}
+	defer tx.Rollback()
+
+	if idempotency != nil {
+		var existingCardID string
+		var existingCreatedAt time.Time
+		lookupErr := tx.QueryRowContext(ctx, `SELECT card_id, created_at
+			FROM card_creation_idempotency
+			WHERE world_id = $1 AND actor_id = $2 AND idempotency_key = $3
+			FOR UPDATE`,
+			normalizeID(idempotency.WorldID), normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)).
+			Scan(&existingCardID, &existingCreatedAt)
+		if lookupErr == nil {
+			if idempotency.CreatedAt.Before(existingCreatedAt.Add(IdempotencyRetention)) {
+				existing, scanErr := scanCard(tx.QueryRowContext(ctx,
+					`SELECT `+cardColumns+` FROM cards WHERE id = $1 AND world_id = $2`,
+					existingCardID, normalizeID(card.WorldID)))
+				if scanErr != nil {
+					return Card{}, false, scanErr
+				}
+				return existing, false, nil
+			}
+			if _, deleteErr := tx.ExecContext(ctx, `DELETE FROM card_creation_idempotency
+				WHERE world_id = $1 AND actor_id = $2 AND idempotency_key = $3`,
+				normalizeID(idempotency.WorldID), normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)); deleteErr != nil {
+				return Card{}, false, deleteErr
+			}
+		} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return Card{}, false, lookupErr
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO cards
+		(id, world_id, parent_document_id, name, aliases, type_id, subtype_id,
+		 cover_image, properties, content_blocks, status, created_by, updated_by,
+		 created_at, updated_at, deleted_at, version)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17)`,
+		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
+		card.Name, string(aliasesJSON), normalizeID(card.TypeID), nullableText(card.SubtypeID),
+		coverJSON, string(propertiesJSON), string(blocksJSON), string(card.Status),
+		normalizeID(card.CreatedBy), normalizeID(card.UpdatedBy),
+		card.CreatedAt.UTC(), card.UpdatedAt.UTC(), nullableTime(card.DeletedAt), card.Version)
+	if err != nil {
+		if idempotency != nil && isIdempotencyUniqueViolation(err) {
+			_ = tx.Rollback()
+			existing, getErr := r.getCardByIdempotency(ctx, idempotency, card.WorldID)
+			if getErr == nil {
+				return existing, false, nil
+			}
+			return Card{}, false, err
+		}
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "cards_pkey" {
+			return Card{}, false, ErrCardExists
+		}
+		return Card{}, false, err
+	}
+	if idempotency != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO card_creation_idempotency
+			(world_id, actor_id, idempotency_key, card_id, created_at)
+			VALUES ($1,$2,$3,$4,$5)`,
+			normalizeID(idempotency.WorldID), normalizeID(idempotency.ActorID),
+			normalizeID(idempotency.Key), normalizeID(idempotency.CardID), idempotency.CreatedAt.UTC()); err != nil {
+			if isIdempotencyUniqueViolation(err) {
+				_ = tx.Rollback()
+				existing, getErr := r.getCardByIdempotency(ctx, idempotency, card.WorldID)
+				if getErr == nil {
+					return existing, false, nil
+				}
+			}
+			return Card{}, false, err
+		}
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return Card{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Card{}, false, err
+	}
+	return cloneCard(card), true, nil
+}
+
+func (r *PostgresRepository) getCardByIdempotency(ctx context.Context, idempotency *IdempotencyRecord, worldID string) (Card, error) {
+	var cardID string
+	if err := r.db.QueryRowContext(ctx, `SELECT card_id FROM card_creation_idempotency
+		WHERE world_id = $1 AND actor_id = $2 AND idempotency_key = $3`,
+		normalizeID(idempotency.WorldID), normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)).Scan(&cardID); err != nil {
+		return Card{}, err
+	}
+	return scanCard(r.db.QueryRowContext(ctx, `SELECT `+cardColumns+` FROM cards WHERE id = $1 AND world_id = $2`, cardID, normalizeID(worldID)))
+}
+
+func isIdempotencyUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" &&
+		strings.Contains(pqErr.Constraint, "card_creation_idempotency")
+}
+
+func (r *PostgresRepository) GetCard(ctx context.Context, worldID, cardID string) (Card, error) {
+	return scanCard(r.db.QueryRowContext(ctx, `SELECT `+cardColumns+` FROM cards WHERE id = $1 AND world_id = $2`,
+		normalizeID(cardID), normalizeID(worldID)))
+}
+
+func (r *PostgresRepository) ListCards(ctx context.Context, filter CardListFilter) ([]Card, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+cardColumns+` FROM cards
+		WHERE world_id = $1 AND status = 'active'
+		AND ($2 = '' OR strpos(lower(name), lower($2)) > 0 OR EXISTS (
+			SELECT 1 FROM jsonb_array_elements_text(aliases) alias
+			WHERE strpos(lower(alias), lower($2)) > 0
+		))
+		AND ($3 = '' OR type_id::text = $3)
+		AND ($4 = '' OR parent_document_id::text = $4)
+		ORDER BY updated_at DESC, id ASC`,
+		normalizeID(filter.WorldID), filter.Query, normalizeID(filter.TypeID), normalizeID(filter.ParentDocumentID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]Card, 0)
+	for rows.Next() {
+		card, err := scanCard(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, card)
+	}
+	return result, rows.Err()
+}
+
+func (r *PostgresRepository) ListCardsByType(ctx context.Context, worldID, typeID string) ([]Card, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+cardColumns+` FROM cards
+		WHERE world_id = $1 AND type_id = $2 AND status = 'active'
+		ORDER BY updated_at DESC, id ASC`,
+		normalizeID(worldID), normalizeID(typeID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]Card, 0)
+	for rows.Next() {
+		card, err := scanCard(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, card)
+	}
+	return result, rows.Err()
+}
+
+func (r *PostgresRepository) UpdateCard(ctx context.Context, card Card, expectedVersion int, audit AuditEntry) error {
+	aliasesJSON, err := jsonBytes(card.Aliases)
+	if err != nil {
+		return err
+	}
+	propertiesJSON, err := jsonBytes(card.Properties)
+	if err != nil {
+		return err
+	}
+	blocksJSON, err := jsonBytes(card.ContentBlocks)
+	if err != nil {
+		return err
+	}
+	coverJSON, err := nullableJSON(card.CoverImage, card.CoverImage != nil)
+	if err != nil {
+		return err
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `UPDATE cards SET
+		parent_document_id = $3, name = $4, aliases = $5::jsonb, type_id = $6,
+		subtype_id = $7, cover_image = $8::jsonb, properties = $9::jsonb,
+		content_blocks = $10::jsonb, status = $11, updated_by = $12,
+		updated_at = $13, deleted_at = $14, version = $15
+		WHERE id = $1 AND world_id = $2 AND version = $16`,
+		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
+		card.Name, string(aliasesJSON), normalizeID(card.TypeID), nullableText(card.SubtypeID),
+		coverJSON, string(propertiesJSON), string(blocksJSON), string(card.Status),
+		normalizeID(card.UpdatedBy), card.UpdatedAt.UTC(), nullableTime(card.DeletedAt),
+		card.Version, expectedVersion)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cards WHERE id = $1 AND world_id = $2)`,
+			normalizeID(card.ID), normalizeID(card.WorldID)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrCardNotFound
+		}
+		return ErrCardVersionConflict
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanCard(row rowScanner) (Card, error) {
+	var card Card
+	var parentDocumentID, subtypeID sql.NullString
+	var aliasesRaw, coverRaw, propertiesRaw, blocksRaw []byte
+	var deletedAt sql.NullTime
+	err := row.Scan(
+		&card.ID, &card.WorldID, &parentDocumentID, &card.Name, &aliasesRaw,
+		&card.TypeID, &subtypeID, &coverRaw, &propertiesRaw, &blocksRaw,
+		&card.Status, &card.CreatedBy, &card.UpdatedBy,
+		&card.CreatedAt, &card.UpdatedAt, &deletedAt, &card.Version,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Card{}, ErrCardNotFound
+	}
+	if err != nil {
+		return Card{}, err
+	}
+	if parentDocumentID.Valid {
+		value := parentDocumentID.String
+		card.ParentDocumentID = &value
+	}
+	if subtypeID.Valid {
+		value := subtypeID.String
+		card.SubtypeID = &value
+	}
+	if len(aliasesRaw) > 0 {
+		if err := json.Unmarshal(aliasesRaw, &card.Aliases); err != nil {
+			return Card{}, err
+		}
+	}
+	if len(coverRaw) > 0 && string(coverRaw) != "null" {
+		var cover CoverImage
+		if err := json.Unmarshal(coverRaw, &cover); err != nil {
+			return Card{}, err
+		}
+		card.CoverImage = &cover
+	}
+	if len(propertiesRaw) > 0 {
+		if err := json.Unmarshal(propertiesRaw, &card.Properties); err != nil {
+			return Card{}, err
+		}
+	}
+	if len(blocksRaw) > 0 {
+		if err := json.Unmarshal(blocksRaw, &card.ContentBlocks); err != nil {
+			return Card{}, err
+		}
+	}
+	if deletedAt.Valid {
+		value := deletedAt.Time
+		card.DeletedAt = &value
+	}
+	return normalizeCard(card), nil
+}
+
+func (r *PostgresRepository) CreateCardType(ctx context.Context, cardType CardType, audit AuditEntry) error {
+	subtypesJSON, err := jsonBytes(cardType.Subtypes)
+	if err != nil {
+		return err
+	}
+	definitionsJSON, err := jsonBytes(cardType.PropertyDefinitions)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO card_types
+		(id, world_id, name, subtypes, property_definitions, status, created_at, updated_at, version)
+		VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$7,$8)`,
+		normalizeID(cardType.ID), normalizeID(cardType.WorldID), cardType.Name,
+		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
+		audit.OccurredAt.UTC(), cardType.Version)
+	if err != nil {
+		if mapped := mapCardTypePostgresError(err); mapped != nil {
+			return mapped
+		}
+		return err
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *PostgresRepository) GetCardType(ctx context.Context, worldID, typeID string) (CardType, error) {
+	return scanCardType(r.db.QueryRowContext(ctx, `SELECT `+cardTypeColumns+` FROM card_types WHERE id = $1 AND world_id = $2`,
+		normalizeID(typeID), normalizeID(worldID)))
+}
+
+func (r *PostgresRepository) ListCardTypes(ctx context.Context, worldID string) ([]CardType, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+cardTypeColumns+` FROM card_types
+		WHERE world_id = $1 ORDER BY lower(name) ASC, id ASC`, normalizeID(worldID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]CardType, 0)
+	for rows.Next() {
+		cardType, err := scanCardType(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, cardType)
+	}
+	return result, rows.Err()
+}
+
+func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardType, expectedVersion int, audit AuditEntry) error {
+	subtypesJSON, err := jsonBytes(cardType.Subtypes)
+	if err != nil {
+		return err
+	}
+	definitionsJSON, err := jsonBytes(cardType.PropertyDefinitions)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `UPDATE card_types SET
+		name = $3, subtypes = $4::jsonb, property_definitions = $5::jsonb,
+		status = $6, updated_at = $7, version = $8
+		WHERE id = $1 AND world_id = $2 AND version = $9`,
+		normalizeID(cardType.ID), normalizeID(cardType.WorldID), cardType.Name,
+		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
+		audit.OccurredAt.UTC(), cardType.Version, expectedVersion)
+	if err != nil {
+		if mapped := mapCardTypePostgresError(err); mapped != nil {
+			return mapped
+		}
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM card_types WHERE id = $1 AND world_id = $2)`,
+			normalizeID(cardType.ID), normalizeID(cardType.WorldID)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrCardTypeNotFound
+		}
+		return ErrCardTypeVersionConflict
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const cardTypeColumns = `id, world_id, name, subtypes, property_definitions, status, version`
+
+func scanCardType(row rowScanner) (CardType, error) {
+	var cardType CardType
+	var subtypesRaw, definitionsRaw []byte
+	err := row.Scan(&cardType.ID, &cardType.WorldID, &cardType.Name, &subtypesRaw, &definitionsRaw, &cardType.Status, &cardType.Version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CardType{}, ErrCardTypeNotFound
+	}
+	if err != nil {
+		return CardType{}, err
+	}
+	if len(subtypesRaw) > 0 {
+		if err := json.Unmarshal(subtypesRaw, &cardType.Subtypes); err != nil {
+			return CardType{}, err
+		}
+	}
+	if len(definitionsRaw) > 0 {
+		if err := json.Unmarshal(definitionsRaw, &cardType.PropertyDefinitions); err != nil {
+			return CardType{}, err
+		}
+	}
+	return cloneCardType(cardType), nil
+}
+
+func mapCardTypePostgresError(err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		return ErrCardTypeNameExists
+	}
+	return nil
+}
+
+func insertCardAudit(ctx context.Context, tx *sql.Tx, audit AuditEntry) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_events
+		(id, actor_id, account_id, action, changed_fields, world_id, correlation_id, occurred_at, resource_type, resource_id)
+		VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9)`,
+		normalizeID(audit.ID), normalizeID(audit.ActorID), audit.Action,
+		pq.Array(audit.ChangedFields), nullableAuditText(audit.WorldID),
+		nullableAuditText(audit.CorrelationID), audit.OccurredAt.UTC(),
+		nullableAuditText(audit.ResourceType), nullableAuditText(audit.ResourceID))
+	return err
+}
+
+func nullableAuditText(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return value
+}
+
+var _ Repository = (*PostgresRepository)(nil)

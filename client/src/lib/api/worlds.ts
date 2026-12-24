@@ -62,6 +62,47 @@ export interface WorldResult {
 	etag: string | null;
 }
 
+export interface AiPreferences {
+	assistantEnabled: boolean;
+	entityDetectionEnabled: boolean;
+	autoLinkingEnabled: boolean;
+}
+
+export interface AppearancePreferences {
+	colorMode: WorldColorMode;
+	accentColor: string | null;
+}
+
+export interface WorldPreferences {
+	worldId: string;
+	ai: AiPreferences;
+	appearance: AppearancePreferences;
+	updatedAt: string;
+	version: number;
+}
+
+export interface UpdateAiPreferencesInput {
+	assistantEnabled?: boolean;
+	entityDetectionEnabled?: boolean;
+	autoLinkingEnabled?: boolean;
+}
+
+export interface UpdateAppearancePreferencesInput {
+	colorMode?: WorldColorMode;
+	accentColor?: string | null;
+}
+
+export interface UpdateWorldPreferencesInput {
+	ai?: UpdateAiPreferencesInput;
+	appearance?: UpdateAppearancePreferencesInput;
+}
+
+export interface WorldPreferencesResult {
+	preferences: WorldPreferences;
+	etag: string | null;
+	canUpdate: boolean | null;
+}
+
 export class WorldApiError extends Error {
 	status: number;
 	code: string;
@@ -115,6 +156,7 @@ function statusMessage(status: number): string | null {
 interface RequestResult<T> {
 	data: T;
 	etag: string | null;
+	headers: Headers;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<RequestResult<T>> {
@@ -142,7 +184,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 	const etag = response.headers.get('etag');
 
 	if (response.status === 204) {
-		return { data: undefined as T, etag };
+		return { data: undefined as T, etag, headers: response.headers };
 	}
 
 	const text = await response.text();
@@ -177,7 +219,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 		);
 	}
 
-	return { data: payload as T, etag };
+	return { data: payload as T, etag, headers: response.headers };
 }
 
 async function requestWorld(path: string, init: RequestInit = {}): Promise<WorldResult> {
@@ -187,6 +229,13 @@ async function requestWorld(path: string, init: RequestInit = {}): Promise<World
 
 export function etagForWorld(world: World, etag?: string | null): string {
 	return etag || `"${world.version}"`;
+}
+
+export function etagForPreferences(
+	preferences: WorldPreferences,
+	etag?: string | null
+): string {
+	return etag || `"${preferences.version}"`;
 }
 
 export async function listWorlds(
@@ -258,3 +307,62 @@ export async function restoreWorld(id: string, etag: string): Promise<WorldResul
 		headers
 	});
 }
+
+function preferencesResult(result: RequestResult<WorldPreferences>): WorldPreferencesResult {
+	const capabilityHeader = result.headers.get('x-rossete-can-update-preferences');
+	const canUpdate =
+		capabilityHeader === 'true' ? true : capabilityHeader === 'false' ? false : null;
+	return {
+		preferences: result.data,
+		etag: result.etag,
+		canUpdate
+	};
+}
+
+export async function getWorldPreferences(
+	id: string,
+	signal?: AbortSignal
+): Promise<WorldPreferencesResult> {
+	const result = await request<WorldPreferences>(
+		`${BASE_PATH}/${encodeURIComponent(id)}/preferences`,
+		{ signal }
+	);
+	return preferencesResult(result);
+}
+
+export async function updateWorldPreferences(
+	id: string,
+	input: UpdateWorldPreferencesInput,
+	etag: string
+): Promise<WorldPreferencesResult> {
+	const headers: Record<string, string> = {
+		'content-type': 'application/merge-patch+json'
+	};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<WorldPreferences>(
+		`${BASE_PATH}/${encodeURIComponent(id)}/preferences`,
+		{
+			method: 'PATCH',
+			headers,
+			body: JSON.stringify(input)
+		}
+	);
+	return preferencesResult(result);
+}
+
+export async function resetWorldPreferences(
+	id: string,
+	etag: string
+): Promise<WorldPreferencesResult> {
+	const headers: Record<string, string> = {};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<WorldPreferences>(
+		`${BASE_PATH}/${encodeURIComponent(id)}/preferences`,
+		{
+			method: 'DELETE',
+			headers
+		}
+	);
+	return preferencesResult(result);
+}
+

@@ -1,0 +1,1385 @@
+<script lang="ts">
+	import { afterNavigate } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { onMount } from 'svelte';
+	import {
+		CardApiError,
+		archiveCardType,
+		createCardType,
+		etagForCardType,
+		getCardType,
+		listCardTypes,
+		updateCardType,
+		type CardCapabilities,
+		type CardType
+	} from '#lib/api/cards.ts';
+	import { getWorld as fetchWorld, type World } from '#lib/api/worlds.ts';
+	import {
+		cardTypeCreateDraftKey,
+		cardTypeEditDraftKey,
+		readCardDraft,
+		removeCardDraft,
+		writeCardDraft
+	} from '#lib/cards/drafts.ts';
+	import {
+		cardErrorText,
+		isCardConflict,
+		isCardOfflineError,
+		operationErrorMessage,
+		toCardPageError,
+		type PageErrorState
+	} from '#lib/cards/errors.ts';
+	import {
+		buildCardTypePatch,
+		cardTypeFormToRequest,
+		cardTypeToForm,
+		emptyCardTypeForm,
+		emptyPropertyDefinitionFormValue,
+		emptySubtypeFormValue,
+		isCardTypeFormPristine,
+		mapCardTypeFieldErrors,
+		normalizeCardTypeForm,
+		PROPERTY_KINDS,
+		propertyKindLabel,
+		validateCardTypeForm,
+		type CardTypeFormValues
+	} from '#lib/cards/types.ts';
+	import { formatCardTimestamp, stableStringify } from '#lib/cards/util.ts';
+	import type { PageProps } from './$types';
+	import Modal from '#lib/components/Modal.svelte';
+
+	let { data }: PageProps = $props();
+
+	let worldId = $derived(page.params.worldId ?? '');
+	let world = $state<World | null>(null);
+	let types = $state<CardType[]>([]);
+	let loading = $state(true);
+	let loadError = $state<PageErrorState | null>(null);
+	let loadedKey: string | null = null;
+	let requestSeq = 0;
+
+	let capabilities = $state<CardCapabilities>({
+		canCreate: null,
+		canUpdate: null,
+		canDelete: null,
+		canManageTypes: null
+	});
+	let permissionDenied = $state(false);
+	let pageAlert = $state<string | null>(null);
+	let pageStatus = $state<string | null>(null);
+
+	let formOpen = $state(false);
+	let formMode = $state<'create' | 'edit'>('create');
+	let editingTypeId = $state<string | null>(null);
+	let editingType = $state<CardType | null>(null);
+	let form = $state<CardTypeFormValues>(emptyCardTypeForm());
+	let baselineJson = $state('');
+	let fieldErrors = $state<Record<string, string>>({});
+	let generalError = $state<string | null>(null);
+	let conflictMessage = $state<string | null>(null);
+	let saving = $state(false);
+	let loadingForm = $state(false);
+
+	let draftReady = $state(false);
+	let draftKey = $state('');
+	let draftRestored = $state(false);
+	let draftPending = $state(false);
+	let draftUpdatedAt = $state<string | null>(null);
+	let capturedEtag = $state('');
+	let draftCopied = $state(false);
+	let draftCopyError = $state<string | null>(null);
+	let formNotice = $state<string | null>(null);
+
+	let archiveTarget = $state<CardType | null>(null);
+	let archiveEtag = $state('');
+	let archiveOpen = $state(false);
+	let archiving = $state(false);
+	let archiveError = $state<string | null>(null);
+	let archiveConflict = $state(false);
+
+	let canManage = $derived(
+		!permissionDenied &&
+			(capabilities.canManageTypes ??
+				(Boolean(world) &&
+					(data.session.isSuperAdmin || data.session.account?.id === world?.ownerAccountId)))
+	);
+
+	function mergeCapabilities(current: CardCapabilities, next: CardCapabilities): CardCapabilities {
+		return {
+			canCreate: next.canCreate ?? current.canCreate,
+			canUpdate: next.canUpdate ?? current.canUpdate,
+			canDelete: next.canDelete ?? current.canDelete,
+			canManageTypes: next.canManageTypes ?? current.canManageTypes
+		};
+	}
+
+	function formSnapshot(): CardTypeFormValues {
+		return JSON.parse(JSON.stringify(form)) as CardTypeFormValues;
+	}
+
+	function syncDraft() {
+		if (!draftReady || !draftKey) return;
+		const serialized = JSON.stringify(form);
+		void capturedEtag;
+		const pendingValue = draftPending;
+		if (serialized === baselineJson) {
+			void removeCardDraft(draftKey);
+			return;
+		}
+		const dataValue = JSON.parse(serialized) as CardTypeFormValues;
+		void writeCardDraft({
+			key: draftKey,
+			updatedAt: new Date().toISOString(),
+			data: dataValue,
+			pending: pendingValue,
+			baseEtag: capturedEtag
+		});
+	}
+
+	$effect(syncDraft);
+
+	async function persistFormDraft() {
+		if (!draftReady || !draftKey) return;
+		await writeCardDraft({
+			key: draftKey,
+			updatedAt: new Date().toISOString(),
+			data: formSnapshot(),
+			pending: draftPending,
+			baseEtag: capturedEtag
+		});
+	}
+
+	async function refreshTypes(id: string, seq = requestSeq) {
+		const result = await listCardTypes(id);
+		if (seq !== requestSeq) return;
+		types = result.items;
+		capabilities = mergeCapabilities(capabilities, result.capabilities);
+	}
+
+	async function restoreDraftOnLoad(id: string, seq: number, loadedTypes: CardType[]) {
+		const createKey = cardTypeCreateDraftKey(id);
+		const createDraft = await readCardDraft<CardTypeFormValues>(createKey);
+		if (seq !== requestSeq) return;
+		if (createDraft && createDraft.data) {
+			const normalized = normalizeCardTypeForm(createDraft.data);
+			if (!isCardTypeFormPristine(normalized)) {
+				formMode = 'create';
+				editingTypeId = null;
+				editingType = null;
+				form = normalized;
+				baselineJson = JSON.stringify(emptyCardTypeForm());
+				capturedEtag = '';
+				draftKey = createKey;
+				draftRestored = true;
+				draftPending = Boolean(createDraft.pending);
+				draftUpdatedAt = createDraft.updatedAt ?? null;
+				fieldErrors = {};
+				generalError = createDraft.pending
+					? 'Pending Card type draft restored from this browser — it has not been saved to the server.'
+					: null;
+				conflictMessage = null;
+				formOpen = true;
+				draftReady = true;
+				return;
+			}
+		}
+		for (const type of loadedTypes) {
+			const key = cardTypeEditDraftKey(id, type.id);
+			const draft = await readCardDraft<CardTypeFormValues>(key);
+			if (seq !== requestSeq) return;
+			if (!draft || !draft.data) continue;
+			const serverForm = cardTypeToForm(type);
+			const normalized = normalizeCardTypeForm(draft.data);
+			if (stableStringify(normalized) === stableStringify(serverForm)) continue;
+			formMode = 'edit';
+			editingTypeId = type.id;
+			editingType = type;
+			form = normalized;
+			baselineJson = JSON.stringify(serverForm);
+			capturedEtag = draft.baseEtag || etagForCardType(type);
+			draftKey = key;
+			draftRestored = true;
+			draftPending = Boolean(draft.pending);
+			draftUpdatedAt = draft.updatedAt ?? null;
+			fieldErrors = {};
+			generalError = draft.pending
+				? 'Pending Card type draft restored from this browser — it has not been saved to the server.'
+				: null;
+			conflictMessage = null;
+			formOpen = true;
+			draftReady = true;
+			return;
+		}
+	}
+
+	async function loadPage(id: string) {
+		const seq = ++requestSeq;
+		loading = true;
+		loadError = null;
+		permissionDenied = false;
+		pageAlert = null;
+		pageStatus = null;
+		world = null;
+		types = [];
+		formOpen = false;
+		draftReady = false;
+		draftKey = '';
+		capabilities = {
+			canCreate: null,
+			canUpdate: null,
+			canDelete: null,
+			canManageTypes: null
+		};
+		try {
+			const [worldResult, typesResult] = await Promise.all([fetchWorld(id), listCardTypes(id)]);
+			if (seq !== requestSeq) return;
+			world = worldResult.world;
+			types = typesResult.items;
+			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
+			await restoreDraftOnLoad(id, seq, types);
+		} catch (error) {
+			if (seq !== requestSeq) return;
+			loadError = toCardPageError(error, 'Unable to load Card types', 'World not found');
+		} finally {
+			if (seq === requestSeq) loading = false;
+		}
+	}
+
+	function syncRoute() {
+		const id = page.params.worldId;
+		if (!id || id === loadedKey) return;
+		loadedKey = id;
+		void loadPage(id);
+	}
+
+	onMount(() => {
+		syncRoute();
+	});
+
+	afterNavigate(() => {
+		syncRoute();
+	});
+
+	function describedBy(...ids: (string | false | null | undefined)[]): string | undefined {
+		const present = ids.filter((value): value is string => Boolean(value));
+		return present.length > 0 ? present.join(' ') : undefined;
+	}
+
+	function resetFormState() {
+		draftReady = false;
+		draftKey = '';
+		formOpen = false;
+		formMode = 'create';
+		editingTypeId = null;
+		editingType = null;
+		form = emptyCardTypeForm();
+		baselineJson = '';
+		fieldErrors = {};
+		generalError = null;
+		conflictMessage = null;
+		draftRestored = false;
+		draftPending = false;
+		draftUpdatedAt = null;
+		draftCopied = false;
+		draftCopyError = null;
+		formNotice = null;
+		capturedEtag = '';
+	}
+
+	function closeForm() {
+		if (saving) return;
+		resetFormState();
+	}
+
+	async function openCreateForm() {
+		if (!canManage || loadingForm) return;
+		pageAlert = null;
+		pageStatus = null;
+		loadingForm = true;
+		try {
+			closeForm();
+			formMode = 'create';
+			editingTypeId = null;
+			editingType = null;
+			form = emptyCardTypeForm();
+			baselineJson = JSON.stringify(emptyCardTypeForm());
+			capturedEtag = '';
+			draftKey = cardTypeCreateDraftKey(worldId);
+			const saved = await readCardDraft<CardTypeFormValues>(draftKey);
+			if (saved && saved.data) {
+				const normalized = normalizeCardTypeForm(saved.data);
+				if (!isCardTypeFormPristine(normalized)) {
+					form = normalized;
+					draftRestored = true;
+					draftPending = Boolean(saved.pending);
+					draftUpdatedAt = saved.updatedAt ?? null;
+					if (draftPending) {
+						generalError =
+							'Pending Card type draft restored from this browser — it has not been saved to the server.';
+					}
+				}
+			}
+			formOpen = true;
+			draftReady = true;
+		} finally {
+			loadingForm = false;
+		}
+	}
+
+	async function openEditForm(type: CardType) {
+		if (!canManage || loadingForm || saving) return;
+		pageAlert = null;
+		pageStatus = null;
+		loadingForm = true;
+		try {
+			const result = await getCardType(worldId, type.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.cardType;
+			const serverEtag = etagForCardType(latest, result.etag);
+			draftReady = false;
+			draftKey = '';
+			formMode = 'edit';
+			editingTypeId = latest.id;
+			editingType = latest;
+			form = cardTypeToForm(latest);
+			baselineJson = JSON.stringify(form);
+			capturedEtag = serverEtag;
+			fieldErrors = {};
+			generalError = null;
+			conflictMessage = null;
+			draftRestored = false;
+			draftPending = false;
+			draftUpdatedAt = null;
+			draftCopied = false;
+			draftCopyError = null;
+			formNotice = null;
+			draftKey = cardTypeEditDraftKey(worldId, latest.id);
+			const saved = await readCardDraft<CardTypeFormValues>(draftKey);
+			if (saved && saved.data) {
+				const normalized = normalizeCardTypeForm(saved.data);
+				if (stableStringify(normalized) !== stableStringify(cardTypeToForm(latest))) {
+					form = normalized;
+					capturedEtag = saved.baseEtag || serverEtag;
+					draftRestored = true;
+					draftPending = Boolean(saved.pending);
+					draftUpdatedAt = saved.updatedAt ?? null;
+					if (draftPending) {
+						generalError =
+							'Pending Card type draft restored from this browser — it has not been saved to the server.';
+					} else if (capturedEtag !== serverEtag) {
+						generalError =
+							'Draft restored from this browser against an older server version. Saving uses the captured version and reports a conflict instead of overwriting newer changes.';
+					}
+				}
+			}
+			formOpen = true;
+			draftReady = true;
+		} catch (error) {
+			pageAlert = cardErrorText(error);
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		} finally {
+			loadingForm = false;
+		}
+	}
+
+	function addSubtype() {
+		if (form.subtypes.length >= 100) return;
+		form.subtypes = [...form.subtypes, emptySubtypeFormValue()];
+	}
+
+	function removeSubtype(index: number) {
+		form.subtypes = form.subtypes.filter((_, current) => current !== index);
+	}
+
+	function addProperty() {
+		if (form.propertyDefinitions.length >= 200) return;
+		form.propertyDefinitions = [...form.propertyDefinitions, emptyPropertyDefinitionFormValue()];
+	}
+
+	function removeProperty(index: number) {
+		form.propertyDefinitions = form.propertyDefinitions.filter((_, current) => current !== index);
+	}
+
+	async function discardFormDraft() {
+		if (saving || !formOpen || !draftKey) return;
+		if (formMode === 'edit' && editingType) {
+			const serverForm = cardTypeToForm(editingType);
+			draftReady = false;
+			form = serverForm;
+			baselineJson = JSON.stringify(serverForm);
+			capturedEtag = etagForCardType(editingType);
+			fieldErrors = {};
+			generalError = null;
+			conflictMessage = null;
+			draftRestored = false;
+			draftPending = false;
+			draftUpdatedAt = null;
+			draftCopied = false;
+			draftCopyError = null;
+			formNotice = 'Local draft discarded. The form shows the last loaded server version.';
+			await removeCardDraft(draftKey);
+			draftReady = true;
+		} else {
+			draftReady = false;
+			form = emptyCardTypeForm();
+			baselineJson = JSON.stringify(form);
+			fieldErrors = {};
+			generalError = null;
+			conflictMessage = null;
+			draftRestored = false;
+			draftPending = false;
+			draftUpdatedAt = null;
+			draftCopied = false;
+			draftCopyError = null;
+			capturedEtag = '';
+			formNotice = 'Local draft discarded.';
+			await removeCardDraft(draftKey);
+			draftReady = true;
+		}
+	}
+
+	async function copyFormDraft() {
+		draftCopied = false;
+		draftCopyError = null;
+		const draft = {
+			worldId,
+			mode: formMode,
+			typeId: editingTypeId,
+			baseEtag: capturedEtag,
+			...formSnapshot()
+		};
+		try {
+			if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+			await navigator.clipboard.writeText(JSON.stringify(draft, null, 2));
+			draftCopied = true;
+		} catch {
+			draftCopyError = 'Unable to copy automatically. Select the values in the form to copy them.';
+		}
+	}
+
+	async function reloadFormLatest() {
+		if (!editingTypeId || saving) return;
+		try {
+			const result = await getCardType(worldId, editingTypeId);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.cardType;
+			draftReady = false;
+			editingType = latest;
+			types = types.map((entry) => (entry.id === latest.id ? latest : entry));
+			const serverForm = cardTypeToForm(latest);
+			form = serverForm;
+			baselineJson = JSON.stringify(serverForm);
+			capturedEtag = etagForCardType(latest, result.etag);
+			fieldErrors = {};
+			generalError = null;
+			conflictMessage = null;
+			draftRestored = false;
+			draftPending = false;
+			draftUpdatedAt = null;
+			draftCopied = false;
+			draftCopyError = null;
+			await removeCardDraft(draftKey);
+			formNotice = 'Loaded the latest server version and discarded the local draft.';
+			draftReady = true;
+		} catch (error) {
+			generalError = cardErrorText(error);
+		}
+	}
+
+	function dismissFormConflict() {
+		conflictMessage = null;
+	}
+
+	async function submitForm(event: SubmitEvent) {
+		event.preventDefault();
+		if (saving || !worldId) return;
+
+		generalError = null;
+		conflictMessage = null;
+		draftCopied = false;
+		draftCopyError = null;
+		formNotice = null;
+
+		const validation = validateCardTypeForm(form);
+		fieldErrors = validation;
+		if (Object.keys(validation).length > 0) {
+			await persistFormDraft();
+			return;
+		}
+
+		await persistFormDraft();
+		saving = true;
+		try {
+			if (formMode === 'create') {
+				const result = await createCardType(worldId, cardTypeFormToRequest(form));
+				draftReady = false;
+				await removeCardDraft(draftKey);
+				types = [...types.filter((entry) => entry.id !== result.cardType.id), result.cardType];
+				capabilities = mergeCapabilities(capabilities, result.capabilities);
+				const createdName = result.cardType.name;
+				resetFormState();
+				pageStatus = `Card type "${createdName}" created.`;
+			} else if (editingTypeId && editingType) {
+				const patch = buildCardTypePatch(form, editingType);
+				if (Object.keys(patch).length === 0) {
+					generalError = 'No changes to save. Edit the Card type before saving.';
+					return;
+				}
+				const result = await updateCardType(
+					worldId,
+					editingTypeId,
+					patch,
+					capturedEtag || etagForCardType(editingType)
+				);
+				draftReady = false;
+				await removeCardDraft(draftKey);
+				types = types.map((entry) => (entry.id === result.cardType.id ? result.cardType : entry));
+				capabilities = mergeCapabilities(capabilities, result.capabilities);
+				const updatedName = result.cardType.name;
+				resetFormState();
+				pageStatus = `Card type "${updatedName}" updated.`;
+			}
+		} catch (error) {
+			if (error instanceof CardApiError) {
+				const { mapped, unmapped } = mapCardTypeFieldErrors(error.fieldErrors);
+				fieldErrors = mapped;
+				if (isCardConflict(error)) {
+					conflictMessage = cardErrorText(error);
+					if (unmapped.length > 0) generalError = unmapped.join(' ');
+				} else if (isCardOfflineError(error)) {
+					draftPending = true;
+					generalError = `${operationErrorMessage(error, unmapped)} The Card type draft is pending and has not been saved to the server. Retry when the connection returns.`;
+				} else if (
+					Object.keys(mapped).length === 0 ||
+					unmapped.length > 0 ||
+					error.status === 401 ||
+					error.status === 403
+				) {
+					generalError = operationErrorMessage(error, unmapped);
+				} else {
+					generalError = unmapped.length > 0 ? unmapped.join(' ') : null;
+				}
+				if (error.status === 401 || error.status === 403) permissionDenied = true;
+				await persistFormDraft();
+			} else {
+				generalError = 'An unexpected error occurred. Try again.';
+				await persistFormDraft();
+			}
+		} finally {
+			saving = false;
+		}
+	}
+
+	async function openArchive(type: CardType) {
+		if (!canManage || archiving) return;
+		pageAlert = null;
+		pageStatus = null;
+		archiveError = null;
+		archiveConflict = false;
+		try {
+			const result = await getCardType(worldId, type.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			archiveTarget = result.cardType;
+			archiveEtag = etagForCardType(result.cardType, result.etag);
+			archiveOpen = true;
+		} catch (error) {
+			pageAlert = cardErrorText(error);
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		}
+	}
+
+	function closeArchiveDialog() {
+		if (archiving) return;
+		archiveOpen = false;
+		archiveTarget = null;
+		archiveEtag = '';
+		archiveError = null;
+		archiveConflict = false;
+	}
+
+	async function reloadArchiveTarget() {
+		if (!archiveTarget || archiving) return;
+		try {
+			const result = await getCardType(worldId, archiveTarget.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			archiveTarget = result.cardType;
+			archiveEtag = etagForCardType(result.cardType, result.etag);
+			types = types.map((entry) => (entry.id === result.cardType.id ? result.cardType : entry));
+			archiveError = null;
+			archiveConflict = false;
+		} catch (error) {
+			archiveError = cardErrorText(error);
+		}
+	}
+
+	async function confirmArchive() {
+		if (!archiveTarget || archiving) return;
+		archiving = true;
+		archiveError = null;
+		archiveConflict = false;
+		try {
+			await archiveCardType(worldId, archiveTarget.id, archiveEtag);
+			const archivedName = archiveTarget.name;
+			archiveOpen = false;
+			archiveTarget = null;
+			archiveEtag = '';
+			await refreshTypes(worldId);
+			pageStatus = `Card type "${archivedName}" archived. Existing Cards keep their values.`;
+		} catch (error) {
+			if (isCardConflict(error)) {
+				archiveConflict = true;
+				archiveError = `${cardErrorText(error)} The Card type was not archived. Reload the latest type or check whether active Cards still use it.`;
+			} else {
+				archiveError = `${cardErrorText(error)} The Card type was not archived.`;
+			}
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+			if (error instanceof CardApiError && (error.status === 404 || error.status === 409)) {
+				// Reload the list below so archived or in-use state stays accurate.
+			}
+		} finally {
+			archiving = false;
+		}
+	}
+
+	function subtypeError(index: number): string | undefined {
+		return fieldErrors[`subtype.${index}`];
+	}
+
+	function propertyError(index: number, key: string): string | undefined {
+		return fieldErrors[`property.${index}.${key}`];
+	}
+</script>
+
+<svelte:head>
+	<title>Card types · Cards · {world?.name ?? 'World'} · Rossete</title>
+</svelte:head>
+
+<div class="space-y-6">
+	<nav aria-label="Breadcrumb" class="text-xs text-muted-foreground">
+		<a href={resolve('/worlds')} class="hover:text-foreground">Worlds</a>
+		<span aria-hidden="true"> / </span>
+		<a href={resolve('/worlds/[worldId]', { worldId })} class="hover:text-foreground">
+			{world?.name ?? 'World'}
+		</a>
+		<span aria-hidden="true"> / </span>
+		<a href={resolve('/worlds/[worldId]/cards', { worldId })} class="hover:text-foreground">
+			Cards
+		</a>
+		<span aria-hidden="true"> / </span>
+		<span aria-current="page">Card types</span>
+	</nav>
+
+	<header class="flex flex-wrap items-start justify-between gap-4">
+		<div class="max-w-3xl">
+			<p class="text-xs font-semibold tracking-[0.18em] text-primary uppercase">Cards</p>
+			<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">Card types</h1>
+			<p class="mt-2 text-sm leading-6 text-muted-foreground">
+				Configure World-specific Card types, subtypes, and typed property definitions. Archiving
+				prevents new selection without rewriting existing Cards.
+			</p>
+		</div>
+		<div class="flex flex-wrap items-center gap-2">
+			{#if canManage && !loading && !loadError}
+				<button
+					type="button"
+					class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60"
+					disabled={loadingForm || saving}
+					onclick={() => void openCreateForm()}
+				>
+					Create Card type
+				</button>
+			{/if}
+			<a
+				href={resolve('/worlds/[worldId]/cards', { worldId })}
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+			>
+				Back to Cards
+			</a>
+		</div>
+	</header>
+
+	{#if pageStatus}
+		<div
+			role="status"
+			class="rounded-lg border border-success/40 bg-success/10 px-4 py-3 text-sm text-success"
+		>
+			{pageStatus}
+		</div>
+	{/if}
+
+	{#if pageAlert}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+		>
+			<span>{pageAlert}</span>
+			<button
+				type="button"
+				class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+				onclick={() => (pageAlert = null)}
+			>
+				Dismiss
+			</button>
+		</div>
+	{/if}
+
+	{#if loading && !loadError}
+		<div class="rs-panel space-y-4 p-6" aria-busy="true" aria-live="polite">
+			<div class="h-5 w-1/3 animate-pulse rounded bg-surface-3"></div>
+			<div class="h-4 w-2/3 animate-pulse rounded bg-surface-2"></div>
+			<div class="h-24 w-full animate-pulse rounded bg-surface-2"></div>
+			<span class="sr-only">Loading Card types…</span>
+		</div>
+	{:else if loadError}
+		<div
+			role="alert"
+			class="rs-panel flex flex-wrap items-center justify-between gap-4 border-danger/50 p-5"
+		>
+			<div>
+				<h2 class="text-lg font-semibold text-danger">{loadError.title}</h2>
+				<p class="mt-1 text-sm leading-6 text-muted-foreground">{loadError.message}</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				{#if loadError.status !== 404 && loadError.status !== 403 && loadError.status !== 401}
+					<button
+						type="button"
+						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+						disabled={loading}
+						onclick={() => void loadPage(worldId)}
+					>
+						Retry
+					</button>
+				{/if}
+				<a
+					href={resolve('/worlds/[worldId]/cards', { worldId })}
+					class="inline-flex min-h-9 items-center justify-center rounded-md bg-secondary px-3.5 py-2 text-sm font-medium text-secondary-foreground hover:bg-surface-hover"
+				>
+					Back to Cards
+				</a>
+			</div>
+		</div>
+	{:else}
+		{#if !canManage}
+			<p
+				role="status"
+				class="rounded-lg border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground"
+			>
+				You can view active Card types, but only World owners or administrators with Card-type
+				management permission can create, edit, or archive them.
+			</p>
+		{/if}
+
+		{#if formOpen && canManage}
+			<section class="rs-panel space-y-5 p-5" aria-labelledby="card-type-form-heading">
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div>
+						<h2 id="card-type-form-heading" class="text-lg font-semibold text-foreground">
+							{formMode === 'create'
+								? 'Create Card type'
+								: `Edit ${editingType?.name ?? 'Card type'}`}
+						</h2>
+						<p class="mt-1 text-sm text-muted-foreground">
+							{formMode === 'create'
+								? 'Define a new World-scoped type, its subtypes, and typed property definitions.'
+								: `Editing version ${editingType?.version ?? 'unknown'} with base version ${capturedEtag || 'unknown'}.`}
+						</p>
+					</div>
+					<button
+						type="button"
+						class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+						disabled={saving}
+						onclick={closeForm}
+					>
+						Close form
+					</button>
+				</div>
+
+				{#if loadingForm}
+					<div role="status" class="text-sm text-muted-foreground">Loading Card type…</div>
+				{/if}
+
+				{#if formNotice}
+					<div
+						role="status"
+						class="rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+					>
+						{formNotice}
+					</div>
+				{/if}
+
+				{#if draftRestored}
+					<div
+						role="status"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+					>
+						<span>
+							Draft restored from this browser{draftUpdatedAt
+								? ` (saved ${formatCardTimestamp(draftUpdatedAt)})`
+								: ''}.{formMode === 'edit' && capturedEtag
+								? ` Saving checks base version ${capturedEtag}.`
+								: ''}
+						</span>
+						<button
+							type="button"
+							class="rounded-md border border-info/40 px-2.5 py-1 text-xs font-medium hover:bg-info/10 disabled:opacity-60"
+							disabled={saving}
+							onclick={() => void discardFormDraft()}
+						>
+							Discard draft
+						</button>
+					</div>
+				{/if}
+
+				{#if draftPending}
+					<div
+						role="status"
+						class="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+					>
+						Pending — this Card type draft has not been saved to the server.
+					</div>
+				{/if}
+
+				{#if conflictMessage}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+					>
+						<p class="font-medium">Conflict: {conflictMessage}</p>
+						<p class="mt-1">
+							The server changed this Card type after version {capturedEtag || 'unknown'} was loaded.
+							Your local draft is still in the form. Property-definition changes can also be rejected
+							when existing Cards still use affected keys.
+						</p>
+						<div class="mt-3 flex flex-wrap items-center gap-2">
+							{#if formMode === 'edit'}
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+									disabled={saving}
+									onclick={() => void reloadFormLatest()}
+								>
+									Reload latest
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+								onclick={() => void copyFormDraft()}
+							>
+								Copy type draft
+							</button>
+							<button
+								type="button"
+								class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+								onclick={dismissFormConflict}
+							>
+								Keep my draft
+							</button>
+						</div>
+					</div>
+				{/if}
+
+				{#if draftCopied}
+					<p role="status" class="text-xs text-success">Card type draft copied to the clipboard.</p>
+				{/if}
+				{#if draftCopyError}
+					<p role="alert" class="text-xs text-danger">{draftCopyError}</p>
+				{/if}
+
+				{#if generalError}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+					>
+						{generalError}
+					</div>
+				{/if}
+
+				<form class="space-y-5" onsubmit={submitForm} novalidate>
+					<div>
+						<label for="card-type-name" class="block text-xs font-medium text-muted-foreground">
+							Card type name<span class="text-danger" aria-hidden="true"> *</span>
+						</label>
+						<input
+							id="card-type-name"
+							type="text"
+							class="rs-control mt-1 w-full px-3 py-2 text-sm"
+							maxlength="120"
+							disabled={saving}
+							value={form.name}
+							oninput={(event) => (form.name = event.currentTarget.value)}
+							aria-invalid={fieldErrors.name ? 'true' : undefined}
+							aria-describedby={describedBy(fieldErrors.name && 'card-type-name-error')}
+						/>
+						{#if fieldErrors.name}
+							<p id="card-type-name-error" class="mt-1 text-xs text-danger">
+								{fieldErrors.name}
+							</p>
+						{/if}
+					</div>
+
+					<fieldset class="space-y-3" aria-labelledby="card-type-subtypes-heading">
+						<legend id="card-type-subtypes-heading" class="text-sm font-semibold text-foreground">
+							Subtypes
+						</legend>
+						<p class="text-xs text-muted-foreground">
+							Subtypes are optional. Existing subtype IDs are preserved when editing so Cards keep
+							their subtype references.
+						</p>
+						{#if fieldErrors.subtypes}
+							<p class="text-xs text-danger">{fieldErrors.subtypes}</p>
+						{/if}
+						{#if form.subtypes.length === 0}
+							<p class="text-sm text-muted-foreground">No subtypes defined.</p>
+						{:else}
+							<ul class="space-y-2">
+								{#each form.subtypes as subtype, index (subtype.id || `new-${index}`)}
+									{@const error = subtypeError(index)}
+									<li class="flex flex-wrap items-end gap-2">
+										<div class="min-w-[14rem] flex-1">
+											<label
+												for={`subtype-name-${index}`}
+												class="block text-xs text-muted-foreground"
+											>
+												Subtype {index + 1} name
+											</label>
+											<input
+												id={`subtype-name-${index}`}
+												type="text"
+												class="rs-control mt-1 w-full px-3 py-2 text-sm"
+												maxlength="120"
+												disabled={saving}
+												value={subtype.name}
+												oninput={(event) => (subtype.name = event.currentTarget.value)}
+												aria-invalid={error ? 'true' : undefined}
+												aria-describedby={describedBy(error && `subtype-name-${index}-error`)}
+											/>
+											{#if subtype.id}
+												<p class="mt-1 font-mono text-[0.68rem] break-all text-subtle">
+													ID {subtype.id}
+												</p>
+											{/if}
+											{#if error}
+												<p id={`subtype-name-${index}-error`} class="mt-1 text-xs text-danger">
+													{error}
+												</p>
+											{/if}
+										</div>
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+											aria-label={`Remove subtype ${index + 1}`}
+											disabled={saving}
+											onclick={() => removeSubtype(index)}
+										>
+											Remove
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+						<button
+							type="button"
+							class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+							disabled={saving || form.subtypes.length >= 100}
+							onclick={addSubtype}
+						>
+							Add subtype
+						</button>
+					</fieldset>
+
+					<fieldset class="space-y-3" aria-labelledby="card-type-properties-heading">
+						<legend id="card-type-properties-heading" class="text-sm font-semibold text-foreground">
+							Property definitions
+						</legend>
+						<p class="text-xs text-muted-foreground">
+							Each property defines a stable key, display label, value kind, and whether it is
+							required. Option properties accept one option per line.
+						</p>
+						{#if fieldErrors.propertyDefinitions}
+							<p class="text-xs text-danger">{fieldErrors.propertyDefinitions}</p>
+						{/if}
+						{#if form.propertyDefinitions.length === 0}
+							<p class="text-sm text-muted-foreground">No property definitions yet.</p>
+						{:else}
+							<ol class="space-y-3">
+								{#each form.propertyDefinitions as definition, index (`prop-${index}`)}
+									{@const keyError = propertyError(index, 'key')}
+									{@const labelError = propertyError(index, 'label')}
+									{@const kindError = propertyError(index, 'kind')}
+									{@const optionsError = propertyError(index, 'options')}
+									<li class="space-y-3 rounded-lg border border-border bg-surface-2 p-4">
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<p
+												class="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+											>
+												Property {index + 1}
+											</p>
+											<button
+												type="button"
+												class="inline-flex min-h-8 items-center justify-center rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+												aria-label={`Remove property ${index + 1}`}
+												disabled={saving}
+												onclick={() => removeProperty(index)}
+											>
+												Remove
+											</button>
+										</div>
+										<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+											<div>
+												<label
+													for={`property-key-${index}`}
+													class="block text-xs text-muted-foreground"
+												>
+													Property {index + 1} key
+												</label>
+												<input
+													id={`property-key-${index}`}
+													type="text"
+													class="rs-control mt-1 w-full px-3 py-2 font-mono text-sm"
+													maxlength="100"
+													disabled={saving}
+													value={definition.key}
+													oninput={(event) => (definition.key = event.currentTarget.value)}
+													aria-invalid={keyError ? 'true' : undefined}
+													aria-describedby={describedBy(keyError && `property-key-${index}-error`)}
+												/>
+												{#if keyError}
+													<p id={`property-key-${index}-error`} class="mt-1 text-xs text-danger">
+														{keyError}
+													</p>
+												{/if}
+											</div>
+											<div>
+												<label
+													for={`property-label-${index}`}
+													class="block text-xs text-muted-foreground"
+												>
+													Property {index + 1} label
+												</label>
+												<input
+													id={`property-label-${index}`}
+													type="text"
+													class="rs-control mt-1 w-full px-3 py-2 text-sm"
+													maxlength="120"
+													disabled={saving}
+													value={definition.label}
+													oninput={(event) => (definition.label = event.currentTarget.value)}
+													aria-invalid={labelError ? 'true' : undefined}
+													aria-describedby={describedBy(
+														labelError && `property-label-${index}-error`
+													)}
+												/>
+												{#if labelError}
+													<p id={`property-label-${index}-error`} class="mt-1 text-xs text-danger">
+														{labelError}
+													</p>
+												{/if}
+											</div>
+											<div>
+												<label
+													for={`property-kind-${index}`}
+													class="block text-xs text-muted-foreground"
+												>
+													Property {index + 1} kind
+												</label>
+												<select
+													id={`property-kind-${index}`}
+													class="rs-control mt-1 w-full px-3 py-2 text-sm"
+													disabled={saving}
+													value={definition.kind}
+													onchange={(event) =>
+														(definition.kind = event.currentTarget
+															.value as CardTypeFormValues['propertyDefinitions'][number]['kind'])}
+													aria-invalid={kindError ? 'true' : undefined}
+													aria-describedby={describedBy(
+														kindError && `property-kind-${index}-error`
+													)}
+												>
+													{#each PROPERTY_KINDS as kind (kind.value)}
+														<option value={kind.value}>{kind.label}</option>
+													{/each}
+												</select>
+												{#if kindError}
+													<p id={`property-kind-${index}-error`} class="mt-1 text-xs text-danger">
+														{kindError}
+													</p>
+												{/if}
+											</div>
+											<div class="flex items-end">
+												<label
+													class="inline-flex min-h-9 items-center gap-2 text-sm text-foreground"
+												>
+													<input
+														type="checkbox"
+														class="h-4 w-4 rounded border-border"
+														disabled={saving}
+														checked={definition.required}
+														onchange={(event) =>
+															(definition.required = event.currentTarget.checked)}
+													/>
+													Property {index + 1} required
+												</label>
+											</div>
+										</div>
+										{#if definition.kind === 'option'}
+											<div>
+												<label
+													for={`property-options-${index}`}
+													class="block text-xs text-muted-foreground"
+												>
+													Property {index + 1} options (one per line)
+												</label>
+												<textarea
+													id={`property-options-${index}`}
+													rows="3"
+													class="rs-control mt-1 w-full px-3 py-2 text-sm"
+													disabled={saving}
+													value={definition.optionsText}
+													oninput={(event) => (definition.optionsText = event.currentTarget.value)}
+													aria-invalid={optionsError ? 'true' : undefined}
+													aria-describedby={describedBy(
+														optionsError && `property-options-${index}-error`
+													)}></textarea>
+												{#if optionsError}
+													<p
+														id={`property-options-${index}-error`}
+														class="mt-1 text-xs text-danger"
+													>
+														{optionsError}
+													</p>
+												{/if}
+											</div>
+										{/if}
+									</li>
+								{/each}
+							</ol>
+						{/if}
+						<button
+							type="button"
+							class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+							disabled={saving || form.propertyDefinitions.length >= 200}
+							onclick={addProperty}
+						>
+							Add property
+						</button>
+					</fieldset>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="submit"
+							class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+							disabled={saving}
+						>
+							{saving
+								? formMode === 'create'
+									? 'Creating Card type…'
+									: 'Saving Card type…'
+								: formMode === 'create'
+									? draftPending
+										? 'Retry create'
+										: 'Create Card type'
+									: draftPending
+										? 'Retry save'
+										: 'Save Card type'}
+						</button>
+						<button
+							type="button"
+							class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+							disabled={saving}
+							onclick={closeForm}
+						>
+							Cancel
+						</button>
+						{#if draftRestored}
+							<button
+								type="button"
+								class="inline-flex min-h-9 items-center justify-center rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-60"
+								disabled={saving}
+								onclick={() => void discardFormDraft()}
+							>
+								Discard draft
+							</button>
+						{/if}
+					</div>
+				</form>
+			</section>
+		{/if}
+
+		<section class="rs-panel overflow-hidden" aria-labelledby="active-card-types-heading">
+			<div class="border-b border-border px-4 py-3">
+				<h2 id="active-card-types-heading" class="text-base font-semibold text-foreground">
+					Active Card types
+				</h2>
+				<p class="mt-1 text-xs text-muted-foreground">
+					{types.length} active {types.length === 1 ? 'type' : 'types'}
+				</p>
+			</div>
+			{#if types.length === 0}
+				<div class="p-6">
+					<h3 class="text-base font-semibold text-foreground">No Card types yet</h3>
+					<p class="mt-1 max-w-xl text-sm leading-6 text-muted-foreground">
+						{#if canManage}
+							Create a Card type before creating Cards. Card types define which subtypes and typed
+							properties are available in this World.
+						{:else}
+							This World does not have any active Card types yet. A World owner or administrator
+							must configure Card types before Cards can be created.
+						{/if}
+					</p>
+				</div>
+			{:else}
+				<ul class="divide-y divide-border">
+					{#each types as type (type.id)}
+						<li class="p-4">
+							<div class="flex flex-wrap items-start justify-between gap-4">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-base font-semibold text-foreground">{type.name}</h3>
+										<span
+											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+										>
+											{type.status === 'archived' ? 'Archived' : 'Active'}
+										</span>
+										<span class="text-xs text-muted-foreground">Version {type.version}</span>
+									</div>
+									{#if type.subtypes.length > 0}
+										<div
+											class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+										>
+											<span>Subtypes:</span>
+											{#each type.subtypes as subtype (subtype.id)}
+												<span class="rounded-full border border-border bg-surface px-2 py-0.5">
+													{subtype.name}
+												</span>
+											{/each}
+										</div>
+									{:else}
+										<p class="mt-2 text-xs text-subtle">No subtypes defined.</p>
+									{/if}
+									{#if type.propertyDefinitions.length > 0}
+										<dl class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+											{#each type.propertyDefinitions as definition (definition.key)}
+												<div class="rounded-md border border-border bg-surface-2 px-3 py-2">
+													<dt class="font-medium text-foreground">
+														{definition.label}
+														<span class="font-mono text-[0.68rem] text-subtle">
+															({definition.key})
+														</span>
+													</dt>
+													<dd class="mt-1 text-muted-foreground">
+														{propertyKindLabel(definition.kind)}{definition.required
+															? ' · required'
+															: ' · optional'}
+														{#if definition.kind === 'option' && definition.options?.length}
+															· {definition.options.join(', ')}
+														{/if}
+													</dd>
+												</div>
+											{/each}
+										</dl>
+									{:else}
+										<p class="mt-2 text-xs text-subtle">No property definitions.</p>
+									{/if}
+								</div>
+								{#if canManage}
+									<div class="flex flex-wrap items-center gap-2">
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+											aria-label={`Edit ${type.name}`}
+											disabled={loadingForm || saving || archiving}
+											onclick={() => void openEditForm(type)}
+										>
+											Edit
+										</button>
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/50 bg-danger/10 px-3.5 py-2 text-sm font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+											aria-label={`Archive ${type.name}`}
+											disabled={loadingForm || saving || archiving}
+											onclick={() => void openArchive(type)}
+										>
+											Archive
+										</button>
+									</div>
+								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{/if}
+
+	<Modal
+		id="archive-card-type"
+		open={archiveOpen}
+		title="Archive Card type"
+		description="Archive an unused Card type. Existing Cards keep their stored values."
+		onclose={closeArchiveDialog}
+	>
+		{#if archiveTarget}
+			<div class="space-y-4 text-sm text-muted-foreground">
+				<p>
+					Archive <strong class="text-foreground">{archiveTarget.name}</strong> to prevent it from being
+					selected for new Cards. Archiving does not delete the type or rewrite existing Cards that use
+					it.
+				</p>
+				<p>
+					A Card type cannot be deleted while active Cards use it. If active Cards still reference
+					this type, archiving is rejected with a conflict and nothing changes.
+				</p>
+				{#if archiveError}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2.5 text-sm text-danger"
+					>
+						<p>{archiveError}</p>
+						{#if archiveConflict}
+							<div class="mt-3 flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+									disabled={archiving}
+									onclick={() => void reloadArchiveTarget()}
+								>
+									Reload latest
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+									disabled={archiving}
+									onclick={closeArchiveDialog}
+								>
+									Keep Card type
+								</button>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+				disabled={archiving}
+				onclick={closeArchiveDialog}
+			>
+				Cancel
+			</button>
+			{#if !archiveConflict}
+				<button
+					type="button"
+					class="text-danger-foreground inline-flex min-h-9 items-center justify-center rounded-md bg-danger px-3.5 py-2 text-sm font-medium hover:bg-danger/90 disabled:opacity-60"
+					disabled={archiving}
+					onclick={() => void confirmArchive()}
+				>
+					{archiving ? 'Archiving Card type…' : 'Archive Card type'}
+				</button>
+			{/if}
+		{/snippet}
+	</Modal>
+</div>

@@ -1,0 +1,504 @@
+export type CardStatus = 'active' | 'deleted';
+export type CardTypeStatus = 'active' | 'archived';
+export type PropertyKind = 'text' | 'number' | 'dateTime' | 'boolean' | 'option' | 'cardReference';
+
+export interface FieldError {
+	field: string;
+	message: string;
+}
+
+export interface ApiErrorPayload {
+	code?: string;
+	message?: string;
+	fieldErrors?: FieldError[];
+	retryAfterSeconds?: number;
+}
+
+export interface CardPropertyDefinition {
+	key: string;
+	label: string;
+	kind: PropertyKind;
+	required: boolean;
+	options?: string[];
+}
+
+export interface CardSubtype {
+	id: string;
+	name: string;
+}
+
+export interface CardSubtypeInput {
+	id?: string;
+	name: string;
+}
+
+export interface CardType {
+	id: string;
+	worldId: string;
+	name: string;
+	subtypes: CardSubtype[];
+	propertyDefinitions: CardPropertyDefinition[];
+	status: CardTypeStatus;
+	version: number;
+}
+
+export interface CardTypeRequest {
+	name?: string;
+	subtypes?: CardSubtypeInput[];
+	propertyDefinitions?: CardPropertyDefinition[];
+}
+
+export interface CardReference {
+	cardId: string;
+}
+
+export type CardPropertyValue = string | number | boolean | CardReference;
+
+export interface CoverImageCrop {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export interface CoverImage {
+	mediaId: string;
+	crop?: CoverImageCrop;
+	rotation?: 0 | 90 | 180 | 270;
+}
+
+export interface ContentBlock {
+	id: string;
+	type: string;
+	data: Record<string, unknown>;
+}
+
+export interface Card {
+	id: string;
+	worldId: string;
+	parentDocumentId?: string | null;
+	name: string;
+	aliases: string[];
+	typeId: string;
+	subtypeId?: string | null;
+	coverImage?: CoverImage | null;
+	properties: Record<string, CardPropertyValue>;
+	contentBlocks: ContentBlock[];
+	status: CardStatus;
+	createdBy?: string;
+	updatedBy?: string;
+	createdAt: string;
+	updatedAt: string;
+	deletedAt?: string | null;
+	version: number;
+}
+
+export interface CreateCardRequest {
+	parentDocumentId?: string | null;
+	name: string;
+	aliases?: string[];
+	typeId: string;
+	subtypeId?: string | null;
+	coverImage?: CoverImage | null;
+	properties?: Record<string, CardPropertyValue>;
+	contentBlocks?: ContentBlock[];
+}
+
+export interface UpdateCardRequest {
+	parentDocumentId?: string | null;
+	name?: string;
+	aliases?: string[];
+	typeId?: string;
+	subtypeId?: string | null;
+	coverImage?: CoverImage | null;
+	properties?: Record<string, CardPropertyValue>;
+}
+
+export interface CardPage {
+	items: Card[];
+	nextCursor: string | null;
+}
+
+export interface ListCardsParams {
+	query?: string;
+	typeId?: string;
+	parentDocumentId?: string;
+	cursor?: string;
+	limit?: number;
+}
+
+export interface CardCapabilities {
+	canCreate: boolean | null;
+	canUpdate: boolean | null;
+	canDelete: boolean | null;
+	canManageTypes: boolean | null;
+}
+
+export interface CardResult {
+	card: Card;
+	etag: string | null;
+	capabilities: CardCapabilities;
+}
+
+export interface CardListResult {
+	page: CardPage;
+	capabilities: CardCapabilities;
+}
+
+export interface CardTypeResult {
+	cardType: CardType;
+	etag: string | null;
+	capabilities: CardCapabilities;
+}
+
+export interface CardTypeListResult {
+	items: CardType[];
+	capabilities: CardCapabilities;
+}
+
+export const CARD_CAPABILITY_HEADERS = {
+	create: 'x-rossete-can-create-cards',
+	update: 'x-rossete-can-update-cards',
+	delete: 'x-rossete-can-delete-cards',
+	manageTypes: 'x-rossete-can-manage-card-types'
+} as const;
+
+export class CardApiError extends Error {
+	status: number;
+	code: string;
+	fieldErrors: FieldError[];
+	retryAfterSeconds: number | null;
+	etag: string | null;
+
+	constructor(
+		status: number,
+		code: string,
+		message: string,
+		fieldErrors: FieldError[] = [],
+		retryAfterSeconds: number | null = null,
+		etag: string | null = null
+	) {
+		super(message);
+		this.name = 'CardApiError';
+		this.status = status;
+		this.code = code;
+		this.fieldErrors = fieldErrors;
+		this.retryAfterSeconds = retryAfterSeconds;
+		this.etag = etag;
+	}
+}
+
+const BASE_PATH = '/api/v1/worlds';
+
+function statusMessage(status: number): string | null {
+	switch (status) {
+		case 400:
+			return 'The Card request was invalid. Check the values and try again.';
+		case 401:
+			return 'Authentication required or your account is inactive.';
+		case 403:
+			return 'You do not have permission to perform this action in this World.';
+		case 404:
+			return 'The requested Card resource was not found or is not visible to you.';
+		case 409:
+			return 'The Card or Card type cannot complete this action in its current state. Reload and try again.';
+		case 412:
+			return 'This resource was changed by someone else. Reload the latest version and try again.';
+		case 428:
+			return 'A current resource version is required for this change. Reload and try again.';
+		case 503:
+			return 'Card service is temporarily unavailable. Try again shortly.';
+		default:
+			return null;
+	}
+}
+
+interface RequestResult<T> {
+	data: T;
+	etag: string | null;
+	headers: Headers;
+}
+
+function parseCapabilityHeader(headers: Headers, name: string): boolean | null {
+	const value = headers.get(name);
+	if (value === 'true') return true;
+	if (value === 'false') return false;
+	return null;
+}
+
+export function readCardCapabilities(headers: Headers): CardCapabilities {
+	return {
+		canCreate: parseCapabilityHeader(headers, CARD_CAPABILITY_HEADERS.create),
+		canUpdate: parseCapabilityHeader(headers, CARD_CAPABILITY_HEADERS.update),
+		canDelete: parseCapabilityHeader(headers, CARD_CAPABILITY_HEADERS.delete),
+		canManageTypes: parseCapabilityHeader(headers, CARD_CAPABILITY_HEADERS.manageTypes)
+	};
+}
+
+function emptyCapabilities(): CardCapabilities {
+	return { canCreate: null, canUpdate: null, canDelete: null, canManageTypes: null };
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<RequestResult<T>> {
+	const headers = new Headers(init.headers);
+	headers.set('accept', 'application/json');
+	if (init.body && !headers.has('content-type')) {
+		headers.set('content-type', 'application/json');
+	}
+
+	let response: Response;
+	try {
+		response = await fetch(path, {
+			credentials: 'same-origin',
+			...init,
+			headers
+		});
+	} catch {
+		throw new CardApiError(
+			0,
+			'network_error',
+			'Unable to reach the Card service. Check your connection and try again.'
+		);
+	}
+
+	const etag = response.headers.get('etag');
+
+	if (response.status === 204) {
+		return { data: undefined as T, etag, headers: response.headers };
+	}
+
+	const text = await response.text();
+	let payload: unknown = null;
+	if (text) {
+		try {
+			payload = JSON.parse(text);
+		} catch {
+			payload = null;
+		}
+	}
+
+	if (!response.ok) {
+		const errorPayload = (payload ?? {}) as ApiErrorPayload;
+		throw new CardApiError(
+			response.status,
+			errorPayload.code ?? 'request_failed',
+			errorPayload.message ??
+				statusMessage(response.status) ??
+				'The Card request could not be completed.',
+			Array.isArray(errorPayload.fieldErrors) ? errorPayload.fieldErrors : [],
+			typeof errorPayload.retryAfterSeconds === 'number' ? errorPayload.retryAfterSeconds : null,
+			etag
+		);
+	}
+
+	if (payload === null) {
+		throw new CardApiError(
+			response.status,
+			'invalid_response',
+			'The Card service returned an unexpected response.'
+		);
+	}
+
+	return { data: payload as T, etag, headers: response.headers };
+}
+
+function cardsPath(worldId: string): string {
+	return `${BASE_PATH}/${encodeURIComponent(worldId)}/cards`;
+}
+
+function cardTypesPath(worldId: string): string {
+	return `${BASE_PATH}/${encodeURIComponent(worldId)}/card-types`;
+}
+
+export function etagForCard(card: Card, etag?: string | null): string {
+	return etag || `"${card.version}"`;
+}
+
+export function etagForCardType(cardType: CardType, etag?: string | null): string {
+	return etag || `"${cardType.version}"`;
+}
+
+export function generateUuid(): string {
+	if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+		return crypto.randomUUID();
+	}
+	const bytes = new Uint8Array(16);
+	if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+		crypto.getRandomValues(bytes);
+	} else {
+		for (let index = 0; index < bytes.length; index += 1) {
+			bytes[index] = Math.floor(Math.random() * 256);
+		}
+	}
+	bytes[6] = (bytes[6] & 0x0f) | 0x40;
+	bytes[8] = (bytes[8] & 0x3f) | 0x80;
+	const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export async function listCards(
+	worldId: string,
+	params: ListCardsParams = {},
+	signal?: AbortSignal
+): Promise<CardListResult> {
+	const search = new URLSearchParams();
+	if (params.query?.trim()) search.set('query', params.query.trim());
+	if (params.typeId) search.set('typeId', params.typeId);
+	if (params.parentDocumentId?.trim()) {
+		search.set('parentDocumentId', params.parentDocumentId.trim());
+	}
+	if (params.cursor) search.set('cursor', params.cursor);
+	if (params.limit !== undefined) search.set('limit', String(params.limit));
+	const suffix = search.toString() ? `?${search.toString()}` : '';
+	const result = await request<CardPage>(`${cardsPath(worldId)}${suffix}`, { signal });
+	return { page: result.data, capabilities: readCardCapabilities(result.headers) };
+}
+
+export async function getCard(
+	worldId: string,
+	cardId: string,
+	signal?: AbortSignal
+): Promise<CardResult> {
+	const result = await request<Card>(`${cardsPath(worldId)}/${encodeURIComponent(cardId)}`, {
+		signal
+	});
+	return {
+		card: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function createCard(
+	worldId: string,
+	input: CreateCardRequest,
+	idempotencyKey?: string,
+	signal?: AbortSignal
+): Promise<CardResult> {
+	const headers: Record<string, string> = {};
+	if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+	const result = await request<Card>(cardsPath(worldId), {
+		method: 'POST',
+		headers,
+		body: JSON.stringify(input),
+		signal
+	});
+	return {
+		card: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function updateCard(
+	worldId: string,
+	cardId: string,
+	input: UpdateCardRequest,
+	etag: string
+): Promise<CardResult> {
+	const headers: Record<string, string> = {
+		'content-type': 'application/merge-patch+json'
+	};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<Card>(`${cardsPath(worldId)}/${encodeURIComponent(cardId)}`, {
+		method: 'PATCH',
+		headers,
+		body: JSON.stringify(input)
+	});
+	return {
+		card: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function deleteCard(worldId: string, cardId: string, etag: string): Promise<void> {
+	const headers: Record<string, string> = {};
+	if (etag) headers['if-match'] = etag;
+	await request<void>(`${cardsPath(worldId)}/${encodeURIComponent(cardId)}`, {
+		method: 'DELETE',
+		headers
+	});
+}
+
+export async function listCardTypes(
+	worldId: string,
+	signal?: AbortSignal
+): Promise<CardTypeListResult> {
+	const result = await request<{ items: CardType[] }>(cardTypesPath(worldId), { signal });
+	return {
+		items: Array.isArray(result.data.items) ? result.data.items : [],
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function getCardType(
+	worldId: string,
+	typeId: string,
+	signal?: AbortSignal
+): Promise<CardTypeResult> {
+	const result = await request<CardType>(
+		`${cardTypesPath(worldId)}/${encodeURIComponent(typeId)}`,
+		{ signal }
+	);
+	return {
+		cardType: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function createCardType(
+	worldId: string,
+	input: CardTypeRequest
+): Promise<CardTypeResult> {
+	const result = await request<CardType>(cardTypesPath(worldId), {
+		method: 'POST',
+		body: JSON.stringify(input)
+	});
+	return {
+		cardType: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function updateCardType(
+	worldId: string,
+	typeId: string,
+	input: CardTypeRequest,
+	etag: string
+): Promise<CardTypeResult> {
+	const headers: Record<string, string> = {
+		'content-type': 'application/merge-patch+json'
+	};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<CardType>(
+		`${cardTypesPath(worldId)}/${encodeURIComponent(typeId)}`,
+		{
+			method: 'PATCH',
+			headers,
+			body: JSON.stringify(input)
+		}
+	);
+	return {
+		cardType: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function archiveCardType(
+	worldId: string,
+	typeId: string,
+	etag: string
+): Promise<void> {
+	const headers: Record<string, string> = {};
+	if (etag) headers['if-match'] = etag;
+	await request<void>(`${cardTypesPath(worldId)}/${encodeURIComponent(typeId)}`, {
+		method: 'DELETE',
+		headers
+	});
+}
+
+export { emptyCapabilities };

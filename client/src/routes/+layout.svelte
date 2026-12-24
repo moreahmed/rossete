@@ -1,13 +1,80 @@
 <script lang="ts">
 	import './layout.css';
+	import { onMount } from 'svelte';
 	import favicon from '#lib/assets/favicon.svg';
 	import WorldContextSwitcher from '#lib/components/WorldContextSwitcher.svelte';
+	import { getWorldPreferences } from '#lib/api/worlds.ts';
+	import { applyShellAppearance, clearShellAppearance } from '#lib/worlds/appearance.ts';
+	import {
+		WORLD_PREFERENCES_CHANGED_EVENT,
+		type WorldPreferencesChangedDetail
+	} from '#lib/worlds/events.ts';
+	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
 	let isLoginRoute = $derived(page.url.pathname === '/login');
+
+	function activeWorldId(pathname: string): string | null {
+		const match = /^\/worlds\/([^/]+)/.exec(pathname);
+		if (!match || match[1] === 'deleted') return null;
+		try {
+			return decodeURIComponent(match[1]);
+		} catch {
+			return null;
+		}
+	}
+
+	let preferencesSeq = 0;
+	let loadedPreferencesWorldId: string | null = null;
+
+	async function syncShellAppearanceForPath(pathname: string) {
+		const worldId = activeWorldId(pathname);
+		if (!data.session.authenticated || !worldId) {
+			preferencesSeq += 1;
+			loadedPreferencesWorldId = null;
+			clearShellAppearance();
+			return;
+		}
+		if (loadedPreferencesWorldId === worldId) return;
+		loadedPreferencesWorldId = worldId;
+		const seq = ++preferencesSeq;
+		// Keep the shell neutral while the canonical saved appearance loads.
+		clearShellAppearance();
+		try {
+			const result = await getWorldPreferences(worldId);
+			if (seq !== preferencesSeq) return;
+			applyShellAppearance(result.preferences.appearance);
+		} catch {
+			if (seq !== preferencesSeq) return;
+			loadedPreferencesWorldId = null;
+			clearShellAppearance();
+		}
+	}
+
+	afterNavigate(() => {
+		void syncShellAppearanceForPath(page.url.pathname);
+	});
+
+	onMount(() => {
+		function handlePreferencesChanged(event: Event) {
+			const detail = (event as CustomEvent<WorldPreferencesChangedDetail>).detail;
+			if (!detail?.worldId || !detail.preferences) return;
+			const currentWorldId = activeWorldId(page.url.pathname);
+			if (!currentWorldId || detail.worldId !== currentWorldId) return;
+			preferencesSeq += 1;
+			loadedPreferencesWorldId = detail.worldId;
+			applyShellAppearance(detail.preferences.appearance);
+		}
+
+		window.addEventListener(WORLD_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged);
+		return () => {
+			window.removeEventListener(WORLD_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged);
+			clearShellAppearance();
+		};
+	});
 </script>
 
 <svelte:head>
@@ -124,8 +191,8 @@
 		width: 4.25rem;
 		flex-direction: column;
 		align-items: center;
-		border-right: 1px solid rgb(206 220 232 / 8%);
-		background: rgb(2 9 16 / 55%);
+		border-right: 1px solid var(--rs-rail-border);
+		background: var(--rs-rail-bg);
 		padding: 1rem 0.625rem;
 		backdrop-filter: blur(18px);
 	}
@@ -140,7 +207,7 @@
 		justify-content: center;
 		border: 1px solid transparent;
 		border-radius: 0.875rem;
-		color: rgb(235 242 248 / 74%);
+		color: var(--rs-rail-foreground);
 		transition:
 			background-color 140ms ease,
 			border-color 140ms ease,
@@ -151,10 +218,10 @@
 	.rs-rail-brand {
 		height: 2rem;
 		width: 2rem;
-		border-color: rgb(255 255 255 / 16%);
+		border-color: var(--rs-topbar-pill-border);
 		border-radius: 999px;
-		background: rgb(255 255 255 / 7%);
-		color: #fff;
+		background: var(--rs-topbar-pill-bg);
+		color: var(--rs-rail-active-foreground);
 		font-size: 0.8rem;
 		font-weight: 600;
 	}
@@ -169,9 +236,9 @@
 
 	.rs-rail-link:hover,
 	.rs-rail-link[aria-current='page'] {
-		border-color: rgb(255 255 255 / 12%);
-		background: rgb(255 255 255 / 9%);
-		color: #fff;
+		border-color: var(--rs-rail-active-border);
+		background: var(--rs-rail-active-bg);
+		color: var(--rs-rail-active-foreground);
 	}
 
 	.rs-rail-link:active,
@@ -199,9 +266,9 @@
 	}
 
 	.rs-rail-status {
-		border-color: rgb(255 255 255 / 12%);
-		background: linear-gradient(145deg, rgb(148 190 215 / 24%), rgb(255 255 255 / 5%));
-		color: rgb(244 248 251 / 88%);
+		border-color: var(--rs-rail-active-border);
+		background: var(--rs-rail-status-bg);
+		color: var(--rs-rail-status-foreground);
 		font-size: 0.7rem;
 		font-weight: 600;
 	}
@@ -219,8 +286,8 @@
 		height: 3.5rem;
 		align-items: center;
 		justify-content: space-between;
-		border-bottom: 1px solid rgb(206 220 232 / 8%);
-		background: rgb(3 11 20 / 48%);
+		border-bottom: 1px solid var(--rs-topbar-border);
+		background: var(--rs-topbar-bg);
 		padding: 0 2rem;
 		backdrop-filter: blur(20px);
 	}
@@ -230,7 +297,7 @@
 		min-width: 0;
 		align-items: center;
 		gap: 0.625rem;
-		color: rgb(224 233 240 / 64%);
+		color: var(--rs-topbar-context);
 		font-size: 0.8rem;
 	}
 
@@ -238,8 +305,8 @@
 		height: 0.4rem;
 		width: 0.4rem;
 		border-radius: 999px;
-		background: #a9cadc;
-		box-shadow: 0 0 12px rgb(169 202 220 / 55%);
+		background: var(--rs-primary);
+		box-shadow: 0 0 12px color-mix(in srgb, var(--rs-primary) 55%, transparent);
 	}
 
 	.rs-topbar-account {
@@ -251,20 +318,20 @@
 
 	.rs-account-badge,
 	.rs-topbar-signin {
-		border: 1px solid rgb(255 255 255 / 12%);
+		border: 1px solid var(--rs-topbar-pill-border);
 		border-radius: 999px;
-		background: rgb(255 255 255 / 7%);
+		background: var(--rs-topbar-pill-bg);
 		padding: 0.4rem 0.8rem;
-		color: rgb(239 244 248 / 75%);
+		color: var(--rs-topbar-pill-foreground);
 	}
 
 	.rs-topbar-signin {
-		color: #fff;
+		color: var(--rs-topbar-signin-foreground);
 		transition: background-color 140ms ease;
 	}
 
 	.rs-topbar-signin:hover {
-		background: rgb(255 255 255 / 13%);
+		background: var(--rs-topbar-pill-hover-bg);
 	}
 
 	.rs-app-main {

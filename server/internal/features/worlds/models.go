@@ -48,17 +48,19 @@ func themesEqual(a, b Theme) bool {
 
 // World is the canonical shared container for a creative universe.
 type World struct {
-	ID             string      `json:"id"`
-	OwnerAccountID string      `json:"ownerAccountId"`
-	Name           string      `json:"name"`
-	Description    *string     `json:"description"`
-	Genre          *string     `json:"genre"`
-	Theme          Theme       `json:"theme"`
-	Status         WorldStatus `json:"status"`
-	CreatedAt      time.Time   `json:"createdAt"`
-	UpdatedAt      time.Time   `json:"updatedAt"`
-	DeletedAt      *time.Time  `json:"deletedAt"`
-	Version        int         `json:"version"`
+	ID                   string      `json:"id"`
+	OwnerAccountID       string      `json:"ownerAccountId"`
+	Name                 string      `json:"name"`
+	Description          *string     `json:"description"`
+	Genre                *string     `json:"genre"`
+	Theme                Theme       `json:"theme"`
+	Preferences          Preferences `json:"-"`
+	PreferencesUpdatedAt time.Time   `json:"-"`
+	Status               WorldStatus `json:"status"`
+	CreatedAt            time.Time   `json:"createdAt"`
+	UpdatedAt            time.Time   `json:"updatedAt"`
+	DeletedAt            *time.Time  `json:"deletedAt"`
+	Version              int         `json:"version"`
 }
 
 // WorldPage is the cursor-paginated World list response.
@@ -133,15 +135,18 @@ type Event struct {
 }
 
 const (
-	EventWorldCreated  = "world.created"
-	EventWorldUpdated  = "world.updated"
-	EventWorldDeleted  = "world.deleted"
-	EventWorldRestored = "world.restored"
+	EventWorldCreated            = "world.created"
+	EventWorldUpdated            = "world.updated"
+	EventWorldDeleted            = "world.deleted"
+	EventWorldRestored           = "world.restored"
+	EventWorldPreferencesUpdated = "world.preferences.updated"
+	EventWorldPreferencesReset   = "world.preferences.reset"
 )
 
 func cloneWorld(world World) World {
 	clone := world
 	clone.Theme = cloneTheme(world.Theme)
+	clone.Preferences = clonePreferences(world.Preferences)
 	if world.Description != nil {
 		value := *world.Description
 		clone.Description = &value

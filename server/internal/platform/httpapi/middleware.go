@@ -46,8 +46,8 @@ func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 						w.Header().Set("Vary", "Origin")
 					}
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, X-World-ID, X-Request-ID")
-					w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After, X-Request-ID")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, If-Match, X-World-ID, X-Request-ID")
+					w.Header().Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, X-Request-ID, X-Rossete-Can-Create-Cards, X-Rossete-Can-Update-Cards, X-Rossete-Can-Delete-Cards, X-Rossete-Can-Manage-Card-Types, X-Rossete-Can-Update-Preferences")
 					w.Header().Set("Access-Control-Max-Age", "600")
 				}
 			}

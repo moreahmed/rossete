@@ -82,6 +82,19 @@ restored by reactivation.
 | `PATCH` | `/api/v1/worlds/{worldId}` | Merge-patch World metadata/theme with `If-Match` optimistic concurrency (`ETag`) |
 | `DELETE` | `/api/v1/worlds/{worldId}` | Soft-delete a World idempotently, retaining its content (`204`) |
 | `POST` | `/api/v1/worlds/{worldId}/restore` | Restore a soft-deleted World (`ETag`) |
+| `GET` | `/api/v1/worlds/{worldId}/preferences` | Retrieve effective World preferences and appearance (`ETag`) |
+| `PATCH` | `/api/v1/worlds/{worldId}/preferences` | Merge-patch AI and appearance preferences with `If-Match` (`ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}/preferences` | Reset preferences to defaults with `If-Match`, idempotently (`ETag`) |
+| `GET` | `/api/v1/worlds/{worldId}/cards` | List/search visible active Cards with type, parent-document, and cursor filters |
+| `POST` | `/api/v1/worlds/{worldId}/cards` | Create a Card with optional `Idempotency-Key` (`201`, `ETag`, `Location`) |
+| `GET` | `/api/v1/worlds/{worldId}/cards/{cardId}` | Retrieve a visible active Card (`ETag`) |
+| `PATCH` | `/api/v1/worlds/{worldId}/cards/{cardId}` | Merge-patch Card fields with `If-Match` (`ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}/cards/{cardId}` | Soft-delete a Card with `If-Match`, idempotently (`204`) |
+| `GET` | `/api/v1/worlds/{worldId}/card-types` | List active World Card types, subtypes, and property definitions |
+| `POST` | `/api/v1/worlds/{worldId}/card-types` | Create a World Card type with subtypes/property definitions (`201`, `ETag`, `Location`) |
+| `GET` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Retrieve a Card type, including archived types (`ETag`) |
+| `PATCH` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Update a Card type with `If-Match`, rejecting invalidating changes (`409`, `ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Archive an unused Card type with `If-Match` (`204`) |
 
 `/api/v1/auth/me` and `/api/v1/auth/logout` require any authenticated active account. All
 `/api/v1/admin/accounts` routes require either the `platform_admin` or `super_admin` platform role.
@@ -110,12 +123,29 @@ curl -s -X POST -H 'Authorization: Bearer <accessToken>' \
   'http://127.0.0.1:8080/api/v1/admin/accounts'
 ```
 
-The API contracts are `../docs/contracts/openapi/ROS-001-user-accounts.yaml` and
-`../docs/contracts/openapi/ROS-002-worlds.yaml`.
+The API contracts are `../docs/contracts/openapi/ROS-001-user-accounts.yaml`,
+`../docs/contracts/openapi/ROS-002-worlds.yaml`,
+`../docs/contracts/openapi/ROS-003-world-preferences.yaml`, and
+`../docs/contracts/openapi/ROS-004-cards.yaml`.
 World routes require an authenticated active account and enforce World membership and role
 independently from platform roles (`super_admin` has explicit global administrative scope).
 World mutations accept `If-Match` version ETags and commit audit entries atomically; soft deletion
 keeps content references intact and restoration makes the World available again.
+World preferences share the World version and ETag: active members can read effective preferences,
+while owners, World admins, and `super_admin` can update or idempotently reset them. Preference
+mutations and reset audits commit with the World version increment.
+Card routes are World-scoped with soft-deleted Card tombstones and atomic audit entries. Active
+members can read Cards; owners, admins, editors, and `super_admin` can create, update, and delete
+Cards; owners, admins, and `super_admin` can manage Card types. `platform_admin` does not bypass
+World membership. Card and Card-type mutations require `If-Match` (`428` when missing, `412` on a
+stale ETag), and Card creation accepts an optional UUID `Idempotency-Key` scoped to the World and
+caller. Successful Card and Card-type responses expose the `X-Rossete-Can-Create-Cards`,
+`X-Rossete-Can-Update-Cards`, `X-Rossete-Can-Delete-Cards`, and
+`X-Rossete-Can-Manage-Card-Types` capability headers; CORS allows `Idempotency-Key` and exposes
+the capability headers, `ETag`, and `Location`. Documentation and media integration hooks are
+injectable on the Card service; the default block registry validates registered block types and
+the minimal typed shapes, and the default document/media hooks permit valid UUID references until
+integrated with the document/media subsystems.
 Error responses use `{ "code", "message", "fieldErrors"?, "retryAfterSeconds"? }`.
 `X-Request-ID` is echoed and stored in audit entries.
 
@@ -130,6 +160,7 @@ and domain events.
 cmd/server/                         process wiring, bootstrap, and graceful shutdown
 internal/features/accounts/         handlers, service, repository, auth, bootstrap, passwords, sessions, validation, tests
 internal/features/worlds/           World handlers, service, repository, access checker, validation, tests
+internal/features/cards/            Card/Card-type handlers, service, repositories, validation, block registry hooks, tests
 internal/platform/config/            environment variable names and runtime configuration loader
 internal/platform/httpapi/          correlation ID, CORS, panic recovery
 internal/platform/httpx/            JSON/error HTTP helpers
@@ -137,6 +168,8 @@ migrations/0001_create_accounts.sql canonical relational schema
 migrations/0002_account_credentials_and_sessions.sql super_admin role, audit World context, credential and refresh-session schema
 migrations/0003_allow_account_activation.sql account activation audit action
 migrations/0004_create_worlds.sql   World metadata, membership FK, and world audit actions
+migrations/0005_world_preferences.sql World preference JSONB, validation constraints, and preference audit actions
+migrations/0006_create_cards.sql    Card, Card-type, create-idempotency, and Card audit schema
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account

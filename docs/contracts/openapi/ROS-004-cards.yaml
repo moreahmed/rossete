@@ -1,0 +1,570 @@
+openapi: 3.1.0
+info:
+  title: Rossete Cards API
+  version: 1.0.0
+  description: World-scoped Card CRUD and Card type management contract for ROS-004.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Cards
+  - name: Card types
+paths:
+  /worlds/{worldId}/cards:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Cards]
+      operationId: listCards
+      summary: List accessible active Cards in a World
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: typeId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: parentDocumentId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+      responses:
+        '200':
+          description: A stable page of accessible active Cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardPage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Cards]
+      operationId: createCard
+      summary: Create a Card in a World
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCardRequest'
+      responses:
+        '201':
+          description: Card created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/cards/{cardId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+    get:
+      tags: [Cards]
+      operationId: getCard
+      summary: Get an accessible active Card
+      responses:
+        '200':
+          description: Canonical Card representation
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Cards]
+      operationId: updateCard
+      summary: Update mutable Card fields
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/UpdateCardRequest'
+      responses:
+        '200':
+          description: Updated Card
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Cards]
+      operationId: deleteCard
+      summary: Soft-delete a Card without deleting its references
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Card marked deleted; repeated deletion is idempotent
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/card-types:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Card types]
+      operationId: listCardTypes
+      summary: List active Card types and property definitions
+      responses:
+        '200':
+          description: Active types available to create or edit Cards
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CardType'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Card types]
+      operationId: createCardType
+      summary: Create a World-specific Card type
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CardTypeRequest'
+      responses:
+        '201':
+          description: Card type created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardType'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/card-types/{typeId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TypeId'
+    get:
+      tags: [Card types]
+      operationId: getCardType
+      summary: Get a Card type and its current version
+      responses:
+        '200':
+          description: Card type details
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardType'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Card types]
+      operationId: updateCardType
+      summary: Update a Card type definition
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/CardTypeRequest'
+      responses:
+        '200':
+          description: Updated Card type
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardType'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Card types]
+      operationId: archiveCardType
+      summary: Archive a Card type
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Card type archived and unavailable for new Cards
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CardId:
+      name: cardId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TypeId:
+      name: typeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag from the latest resource representation.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Stable client-generated UUID used to deduplicate retried Card creation.
+      schema: { type: string, format: uuid }
+  headers:
+    ETag:
+      description: Resource version for optimistic concurrency.
+      schema: { type: string }
+  schemas:
+    CardStatus:
+      type: string
+      enum: [active, deleted]
+    PropertyKind:
+      type: string
+      enum: [text, number, dateTime, boolean, option, cardReference]
+    CardPropertyDefinition:
+      type: object
+      additionalProperties: false
+      required: [key, label, kind, required]
+      properties:
+        key: { type: string, minLength: 1, maxLength: 100 }
+        label: { type: string, minLength: 1, maxLength: 120 }
+        kind:
+          $ref: '#/components/schemas/PropertyKind'
+        required: { type: boolean }
+        options:
+          type: array
+          items: { type: string, minLength: 1, maxLength: 120 }
+    CardSubtype:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+    CardSubtypeRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Existing subtype ID when retaining or renaming a subtype; omit for a new subtype.
+        name: { type: string, minLength: 1, maxLength: 120 }
+    CardType:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, subtypes, propertyDefinitions, status, version]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string }
+        subtypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardSubtype'
+        propertyDefinitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardPropertyDefinition'
+        status:
+          type: string
+          enum: [active, archived]
+        version: { type: integer, minimum: 1 }
+    CardTypeRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        subtypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardSubtypeRequest'
+        propertyDefinitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardPropertyDefinition'
+    CardReference:
+      type: object
+      additionalProperties: false
+      required: [cardId]
+      properties:
+        cardId: { type: string, format: uuid }
+    CardPropertyValue:
+      description: Value shape depends on its Card type property definition.
+      oneOf:
+        - type: string
+        - type: number
+        - type: boolean
+        - $ref: '#/components/schemas/CardReference'
+    CoverImage:
+      type: object
+      additionalProperties: false
+      required: [mediaId]
+      properties:
+        mediaId: { type: string, format: uuid }
+        crop:
+          type: object
+          additionalProperties: false
+          properties:
+            x: { type: number, minimum: 0, maximum: 1 }
+            y: { type: number, minimum: 0, maximum: 1 }
+            width: { type: number, exclusiveMinimum: 0, maximum: 1 }
+            height: { type: number, exclusiveMinimum: 0, maximum: 1 }
+        rotation:
+          type: integer
+          enum: [0, 90, 180, 270]
+    ContentBlock:
+      type: object
+      required: [id, type, data]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        data:
+          type: object
+          description: Validated against the registered block schema for `type`.
+          additionalProperties: true
+    Card:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - worldId
+        - name
+        - aliases
+        - typeId
+        - properties
+        - contentBlocks
+        - status
+        - createdAt
+        - updatedAt
+        - version
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        parentDocumentId: { type: [string, 'null'], format: uuid }
+        name: { type: string }
+        aliases:
+          type: array
+          items: { type: string }
+        typeId: { type: string, format: uuid }
+        subtypeId: { type: [string, 'null'], format: uuid }
+        coverImage:
+          oneOf:
+            - $ref: '#/components/schemas/CoverImage'
+            - type: 'null'
+        properties:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+        contentBlocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+        status:
+          $ref: '#/components/schemas/CardStatus'
+        createdBy: { type: string, format: uuid }
+        updatedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+    CreateCardRequest:
+      type: object
+      additionalProperties: false
+      required: [name, typeId]
+      properties:
+        parentDocumentId: { type: [string, 'null'], format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        aliases:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 200 }
+        typeId: { type: string, format: uuid }
+        subtypeId: { type: [string, 'null'], format: uuid }
+        coverImage:
+          oneOf:
+            - $ref: '#/components/schemas/CoverImage'
+            - type: 'null'
+        properties:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+        contentBlocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+    UpdateCardRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Partial merge-patch; contentBlocks remain managed by the document block subsystem.
+      properties:
+        parentDocumentId: { type: [string, 'null'], format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        aliases:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 200 }
+        typeId: { type: string, format: uuid }
+        subtypeId: { type: [string, 'null'], format: uuid }
+        coverImage:
+          oneOf:
+            - $ref: '#/components/schemas/CoverImage'
+            - type: 'null'
+        properties:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+    CardPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Card'
+        nextCursor: { type: [string, 'null'] }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+  responses:
+    BadRequest:
+      description: Invalid request syntax or parameters
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks the required World or document capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource missing or not visible to caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Type definition or lifecycle change conflicts with existing data
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current resource version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates Card or property rules
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Card store or required authorization/media dependency temporarily unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

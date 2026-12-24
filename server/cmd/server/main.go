@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"rossete/internal/features/accounts"
+	"rossete/internal/features/cards"
 	"rossete/internal/features/worlds"
 	"rossete/internal/platform/config"
 	"rossete/internal/platform/httpapi"
@@ -86,12 +87,17 @@ func main() {
 	worldService := worlds.NewService(worldRepo, &worlds.LogEventPublisher{Logger: logger})
 	worldHandler := worlds.NewHandler(worldService, authManager, logger)
 
+	cardRepo := cards.NewPostgresRepository(db)
+	cardService := cards.NewService(cardRepo, worldRepo, &cards.LogEventPublisher{Logger: logger})
+	cardHandler := cards.NewHandler(cardService, authManager, logger)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	handler.Register(mux)
 	worldHandler.Register(mux)
+	cardHandler.Register(mux)
 
 	root := httpapi.Correlation(
 		httpapi.Recover(logger)(

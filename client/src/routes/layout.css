@@ -27,6 +27,27 @@
 	--rs-danger: #f08e8e;
 	--rs-info: #8dbbd7;
 	--rs-focus: #b7d5eb;
+	--rs-bg-canvas:
+		radial-gradient(ellipse at 18% 82%, rgb(17 87 111 / 27%), transparent 34rem),
+		radial-gradient(ellipse at 83% 18%, rgb(9 50 72 / 28%), transparent 31rem),
+		radial-gradient(ellipse at 68% 98%, rgb(16 74 94 / 18%), transparent 26rem),
+		radial-gradient(rgb(169 204 225 / 13%) 0.65px, transparent 0.8px);
+	--rs-rail-bg: rgb(2 9 16 / 55%);
+	--rs-rail-border: rgb(206 220 232 / 8%);
+	--rs-rail-foreground: rgb(235 242 248 / 74%);
+	--rs-rail-active-bg: rgb(255 255 255 / 9%);
+	--rs-rail-active-border: rgb(255 255 255 / 12%);
+	--rs-rail-active-foreground: #ffffff;
+	--rs-rail-status-bg: linear-gradient(145deg, rgb(148 190 215 / 24%), rgb(255 255 255 / 5%));
+	--rs-rail-status-foreground: rgb(244 248 251 / 88%);
+	--rs-topbar-bg: rgb(3 11 20 / 48%);
+	--rs-topbar-border: rgb(206 220 232 / 8%);
+	--rs-topbar-context: rgb(224 233 240 / 64%);
+	--rs-topbar-pill-bg: rgb(255 255 255 / 7%);
+	--rs-topbar-pill-hover-bg: rgb(255 255 255 / 13%);
+	--rs-topbar-pill-border: rgb(255 255 255 / 12%);
+	--rs-topbar-pill-foreground: rgb(239 244 248 / 75%);
+	--rs-topbar-signin-foreground: #ffffff;
 	--rs-overlay: rgb(4 10 16 / 62%);
 	--rs-shadow-sm: 0 1px 2px rgb(0 0 0 / 18%);
 	--rs-shadow-md: 0 12px 32px rgb(0 0 0 / 28%);
@@ -71,6 +92,26 @@
 	--rs-danger: #a84949;
 	--rs-info: #356f8d;
 	--rs-focus: #397fa0;
+	--rs-bg-canvas:
+		radial-gradient(ellipse at 18% 82%, rgb(53 111 141 / 10%), transparent 34rem),
+		radial-gradient(ellipse at 83% 18%, rgb(53 111 141 / 8%), transparent 31rem),
+		radial-gradient(rgb(82 101 117 / 12%) 0.65px, transparent 0.8px);
+	--rs-rail-bg: rgb(247 249 251 / 88%);
+	--rs-rail-border: var(--rs-border);
+	--rs-rail-foreground: var(--rs-muted-foreground);
+	--rs-rail-active-bg: var(--rs-surface-active);
+	--rs-rail-active-border: var(--rs-border-strong);
+	--rs-rail-active-foreground: var(--rs-foreground);
+	--rs-rail-status-bg: var(--rs-surface-3);
+	--rs-rail-status-foreground: var(--rs-foreground);
+	--rs-topbar-bg: rgb(247 249 251 / 88%);
+	--rs-topbar-border: var(--rs-border);
+	--rs-topbar-context: var(--rs-muted-foreground);
+	--rs-topbar-pill-bg: var(--rs-surface-2);
+	--rs-topbar-pill-hover-bg: var(--rs-surface-hover);
+	--rs-topbar-pill-border: var(--rs-border);
+	--rs-topbar-pill-foreground: var(--rs-muted-foreground);
+	--rs-topbar-signin-foreground: var(--rs-foreground);
 	--rs-overlay: rgb(22 35 46 / 38%);
 	--rs-shadow-sm: 0 1px 2px rgb(31 49 64 / 8%);
 	--rs-shadow-md: 0 8px 24px rgb(31 49 64 / 12%);
@@ -133,11 +174,7 @@
 	html {
 		min-height: 100%;
 		background-color: var(--rs-background);
-		background-image:
-			radial-gradient(ellipse at 18% 82%, rgb(17 87 111 / 27%), transparent 34rem),
-			radial-gradient(ellipse at 83% 18%, rgb(9 50 72 / 28%), transparent 31rem),
-			radial-gradient(ellipse at 68% 98%, rgb(16 74 94 / 18%), transparent 26rem),
-			radial-gradient(rgb(169 204 225 / 13%) 0.65px, transparent 0.8px);
+		background-image: var(--rs-bg-canvas);
 		background-position:
 			center,
 			center,

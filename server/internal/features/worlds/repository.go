@@ -49,6 +49,12 @@ func (r *MemoryRepository) Seed(world World) {
 	stored := cloneWorld(world)
 	stored.ID = normalizeID(stored.ID)
 	stored.OwnerAccountID = normalizeID(stored.OwnerAccountID)
+	if !preferencesInitialized(stored.Preferences) {
+		stored.Preferences = DefaultPreferences()
+	}
+	if stored.PreferencesUpdatedAt.IsZero() {
+		stored.PreferencesUpdatedAt = stored.UpdatedAt
+	}
 	r.worlds[stored.ID] = stored
 }
 
@@ -80,6 +86,12 @@ func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership
 	stored := cloneWorld(world)
 	stored.ID = id
 	stored.OwnerAccountID = normalizeID(stored.OwnerAccountID)
+	if !preferencesInitialized(stored.Preferences) {
+		stored.Preferences = DefaultPreferences()
+	}
+	if stored.PreferencesUpdatedAt.IsZero() {
+		stored.PreferencesUpdatedAt = stored.UpdatedAt
+	}
 	r.worlds[id] = stored
 	r.seedMembershipLocked(ownership)
 	r.audit = append(r.audit, cloneAudit(audit))

@@ -4,6 +4,7 @@ import { backendBaseUrl } from '#lib/server/backend.ts';
 const forwardedRequestHeaders = [
 	'accept',
 	'content-type',
+	'idempotency-key',
 	'if-match',
 	'x-world-id',
 	'x-request-id'
@@ -14,6 +15,11 @@ const forwardedResponseHeaders = [
 	'location',
 	'retry-after',
 	'x-request-id',
+	'x-rossete-can-create-cards',
+	'x-rossete-can-delete-cards',
+	'x-rossete-can-manage-card-types',
+	'x-rossete-can-update-cards',
+	'x-rossete-can-update-preferences',
 	'www-authenticate'
 ];
 

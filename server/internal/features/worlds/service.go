@@ -150,16 +150,18 @@ func (s *Service) Create(ctx context.Context, actor accounts.Principal, req Crea
 
 	now := s.now().UTC()
 	world := World{
-		ID:             s.newID(),
-		OwnerAccountID: normalizeID(actor.AccountID),
-		Name:           name,
-		Description:    description,
-		Genre:          genre,
-		Theme:          theme,
-		Status:         StatusActive,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		Version:        1,
+		ID:                   s.newID(),
+		OwnerAccountID:       normalizeID(actor.AccountID),
+		Name:                 name,
+		Description:          description,
+		Genre:                genre,
+		Theme:                theme,
+		Status:               StatusActive,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+		Version:              1,
+		Preferences:          DefaultPreferences(),
+		PreferencesUpdatedAt: now,
 	}
 	ownership := Membership{
 		WorldID:   world.ID,
@@ -167,7 +169,7 @@ func (s *Service) Create(ctx context.Context, actor accounts.Principal, req Crea
 		RoleID:    RoleOwner,
 		Status:    MembershipActive,
 	}
-	changed := []string{"name", "theme", "ownerAccountId"}
+	changed := []string{"name", "theme", "ownerAccountId", "preferences"}
 	if description != nil {
 		changed = append(changed, "description")
 	}

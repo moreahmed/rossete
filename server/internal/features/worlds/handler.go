@@ -36,6 +36,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}", h.withAuthenticated(h.update))
 	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}", h.withAuthenticated(h.delete))
 	mux.HandleFunc("POST /api/v1/worlds/{worldId}/restore", h.withAuthenticated(h.restore))
+	mux.HandleFunc("GET /api/v1/worlds/{worldId}/preferences", h.withAuthenticated(h.getPreferences))
+	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/preferences", h.withAuthenticated(h.updatePreferences))
+	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/preferences", h.withAuthenticated(h.resetPreferences))
 }
 
 type actorHandler func(w http.ResponseWriter, r *http.Request, actor accounts.Principal)

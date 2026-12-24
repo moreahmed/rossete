@@ -1,0 +1,259 @@
+openapi: 3.1.0
+info:
+  title: Rossete World Preferences and Appearance API
+  version: 1.0.0
+  description: World preference and workspace appearance contract for ROS-003.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: World preferences
+paths:
+  /worlds/{worldId}/preferences:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [World preferences]
+      operationId: getWorldPreferences
+      summary: Get effective World preferences and appearance
+      responses:
+        '200':
+          description: Effective preferences
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorldPreferences'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [World preferences]
+      operationId: updateWorldPreferences
+      summary: Update World preferences and appearance
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/UpdateWorldPreferencesRequest'
+      responses:
+        '200':
+          description: Preferences updated
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorldPreferences'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [World preferences]
+      operationId: resetWorldPreferences
+      summary: Reset World preferences and appearance to defaults
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200':
+          description: Preferences reset or already at defaults
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorldPreferences'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag or World version from the latest preference representation.
+      schema:
+        type: string
+  headers:
+    ETag:
+      description: Shared World resource version for optimistic concurrency.
+      schema:
+        type: string
+  schemas:
+    AiPreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - assistantEnabled
+        - entityDetectionEnabled
+        - autoLinkingEnabled
+      properties:
+        assistantEnabled:
+          type: boolean
+        entityDetectionEnabled:
+          type: boolean
+        autoLinkingEnabled:
+          type: boolean
+    AppearancePreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - colorMode
+        - accentColor
+      properties:
+        colorMode:
+          type: string
+          enum: [light, dark, system]
+        accentColor:
+          type: [string, 'null']
+          pattern: '^#[0-9A-Fa-f]{6}$'
+    WorldPreferences:
+      type: object
+      additionalProperties: false
+      required:
+        - worldId
+        - ai
+        - appearance
+        - updatedAt
+        - version
+      properties:
+        worldId:
+          type: string
+          format: uuid
+        ai:
+          $ref: '#/components/schemas/AiPreferences'
+        appearance:
+          $ref: '#/components/schemas/AppearancePreferences'
+        updatedAt:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+    UpdateAiPreferencesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        assistantEnabled:
+          type: boolean
+        entityDetectionEnabled:
+          type: boolean
+        autoLinkingEnabled:
+          type: boolean
+    UpdateAppearancePreferencesRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        colorMode:
+          type: string
+          enum: [light, dark, system]
+        accentColor:
+          type: [string, 'null']
+          pattern: '^#[0-9A-Fa-f]{6}$'
+    UpdateWorldPreferencesRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        ai:
+          $ref: '#/components/schemas/UpdateAiPreferencesRequest'
+        appearance:
+          $ref: '#/components/schemas/UpdateAppearancePreferencesRequest'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+  responses:
+    BadRequest:
+      description: Invalid request syntax or parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Caller lacks the required World capability
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: World missing, deleted, or not visible to caller
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PreconditionFailed:
+      description: If-Match does not match the current World version
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: Valid JSON that violates preference business rules
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: Preference store or authorization dependency temporarily unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

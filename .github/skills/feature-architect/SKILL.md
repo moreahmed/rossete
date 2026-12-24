@@ -68,6 +68,7 @@ Before designing a feature:
 5. Inspect task dependencies and relationships.
 6. Look for existing architectural decisions, requirements, and implementation discussions.
 7. Identify existing work that might overlap with or conflict with the requested feature.
+8. Inspect the docs/tech-stack.md for constraining the system, only add a new technology when the current tech stack cannot satisfy the feature.
 
 Search using relevant feature terminology and alternative keywords.
 

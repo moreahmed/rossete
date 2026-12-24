@@ -1,0 +1,363 @@
+package cards
+
+import "time"
+
+// CardStatus represents the lifecycle state of a Card.
+type CardStatus string
+
+const (
+	CardStatusActive  CardStatus = "active"
+	CardStatusDeleted CardStatus = "deleted"
+)
+
+// CardTypeStatus represents the lifecycle state of a Card type.
+type CardTypeStatus string
+
+const (
+	CardTypeStatusActive   CardTypeStatus = "active"
+	CardTypeStatusArchived CardTypeStatus = "archived"
+)
+
+// PropertyKind is the supported set of typed Card property values.
+type PropertyKind string
+
+const (
+	PropertyKindText          PropertyKind = "text"
+	PropertyKindNumber        PropertyKind = "number"
+	PropertyKindDateTime      PropertyKind = "dateTime"
+	PropertyKindBoolean       PropertyKind = "boolean"
+	PropertyKindOption        PropertyKind = "option"
+	PropertyKindCardReference PropertyKind = "cardReference"
+)
+
+// CardReference is the canonical shape of a cardReference property value.
+type CardReference struct {
+	CardID string `json:"cardId"`
+}
+
+// CardSubtype classifies Cards within a Card type.
+type CardSubtype struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// CardSubtypeRequest is a subtype entry in a Card type create/update payload.
+// ID is omitted for a new subtype and supplied when retaining/renaming one.
+type CardSubtypeRequest struct {
+	ID   *string
+	Name string
+}
+
+// CardPropertyDefinition describes one typed Card property.
+type CardPropertyDefinition struct {
+	Key      string       `json:"key"`
+	Label    string       `json:"label"`
+	Kind     PropertyKind `json:"kind"`
+	Required bool         `json:"required"`
+	Options  []string     `json:"options,omitempty"`
+}
+
+// CardType is a World-scoped Card category with subtypes and property definitions.
+type CardType struct {
+	ID                  string                   `json:"id"`
+	WorldID             string                   `json:"worldId"`
+	Name                string                   `json:"name"`
+	Subtypes            []CardSubtype            `json:"subtypes"`
+	PropertyDefinitions []CardPropertyDefinition `json:"propertyDefinitions"`
+	Status              CardTypeStatus           `json:"status"`
+	Version             int                      `json:"version"`
+}
+
+// Crop describes a normalized crop rectangle within a cover image.
+type Crop struct {
+	X      *float64 `json:"x,omitempty"`
+	Y      *float64 `json:"y,omitempty"`
+	Width  *float64 `json:"width,omitempty"`
+	Height *float64 `json:"height,omitempty"`
+}
+
+// CoverImage references a World media asset with optional crop/rotation metadata.
+type CoverImage struct {
+	MediaID  string `json:"mediaId"`
+	Crop     *Crop  `json:"crop,omitempty"`
+	Rotation int    `json:"rotation"`
+}
+
+// ContentBlock is one ordered, registered content block on a Card.
+type ContentBlock struct {
+	ID   string         `json:"id"`
+	Type string         `json:"type"`
+	Data map[string]any `json:"data"`
+}
+
+// Card is the canonical World-scoped Card entity.
+type Card struct {
+	ID               string         `json:"id"`
+	WorldID          string         `json:"worldId"`
+	ParentDocumentID *string        `json:"parentDocumentId"`
+	Name             string         `json:"name"`
+	Aliases          []string       `json:"aliases"`
+	TypeID           string         `json:"typeId"`
+	SubtypeID        *string        `json:"subtypeId"`
+	CoverImage       *CoverImage    `json:"coverImage"`
+	Properties       map[string]any `json:"properties"`
+	ContentBlocks    []ContentBlock `json:"contentBlocks"`
+	Status           CardStatus     `json:"status"`
+	CreatedBy        string         `json:"createdBy"`
+	UpdatedBy        string         `json:"updatedBy"`
+	CreatedAt        time.Time      `json:"createdAt"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
+	DeletedAt        *time.Time     `json:"deletedAt"`
+	Version          int            `json:"version"`
+}
+
+// CardPage is the cursor-paginated Card list response.
+type CardPage struct {
+	Items      []Card  `json:"items"`
+	NextCursor *string `json:"nextCursor"`
+}
+
+// FieldError describes a single validation failure for an API field.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// ErrorResponse is the canonical API error envelope.
+type ErrorResponse struct {
+	Code              string       `json:"code"`
+	Message           string       `json:"message"`
+	FieldErrors       []FieldError `json:"fieldErrors,omitempty"`
+	RetryAfterSeconds *int         `json:"retryAfterSeconds,omitempty"`
+}
+
+// CreateCardRequest is the payload for POST /api/v1/worlds/{worldId}/cards.
+type CreateCardRequest struct {
+	ParentDocumentID *string
+	Name             string
+	Aliases          []string
+	TypeID           string
+	SubtypeID        *string
+	CoverImage       *CoverImage
+	Properties       map[string]any
+	ContentBlocks    []ContentBlock
+}
+
+// UpdateCardRequest is the merge-patch payload for PATCH Cards. Set flags
+// distinguish an omitted nullable field from an explicit null.
+type UpdateCardRequest struct {
+	ParentDocumentID    *string
+	ParentDocumentIDSet bool
+	Name                *string
+	Aliases             []string
+	AliasesSet          bool
+	TypeID              *string
+	SubtypeID           *string
+	SubtypeIDSet        bool
+	CoverImage          *CoverImage
+	CoverImageSet       bool
+	Properties          map[string]any
+	PropertiesSet       bool
+}
+
+func (r UpdateCardRequest) Empty() bool {
+	return r.ParentDocumentID == nil && !r.ParentDocumentIDSet &&
+		r.Name == nil &&
+		r.Aliases == nil && !r.AliasesSet &&
+		r.TypeID == nil &&
+		r.SubtypeID == nil && !r.SubtypeIDSet &&
+		r.CoverImage == nil && !r.CoverImageSet &&
+		r.Properties == nil && !r.PropertiesSet
+}
+
+// ListCardsRequest contains filters and pagination for listing Cards.
+type ListCardsRequest struct {
+	Query            string
+	TypeID           string
+	ParentDocumentID string
+	Cursor           string
+	Limit            int
+}
+
+// CreateCardTypeRequest is the payload for POST /worlds/{worldId}/card-types.
+type CreateCardTypeRequest struct {
+	Name                string
+	Subtypes            []CardSubtypeRequest
+	PropertyDefinitions []CardPropertyDefinition
+}
+
+// UpdateCardTypeRequest is the merge-patch payload for PATCH Card types.
+type UpdateCardTypeRequest struct {
+	Name                   *string
+	Subtypes               []CardSubtypeRequest
+	SubtypesSet            bool
+	PropertyDefinitions    []CardPropertyDefinition
+	PropertyDefinitionsSet bool
+}
+
+func (r UpdateCardTypeRequest) Empty() bool {
+	return r.Name == nil && !r.SubtypesSet && !r.PropertyDefinitionsSet
+}
+
+// AuditEntry captures one Card or Card-type mutation for the audit trail.
+type AuditEntry struct {
+	ID            string
+	ActorID       string
+	WorldID       string
+	ResourceType  string
+	ResourceID    string
+	Action        string
+	ChangedFields []string
+	CorrelationID string
+	OccurredAt    time.Time
+}
+
+// IdempotencyRecord maps a create retry key to a persisted Card.
+type IdempotencyRecord struct {
+	WorldID   string
+	ActorID   string
+	Key       string
+	CardID    string
+	CreatedAt time.Time
+}
+
+func cloneStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneFloatPtr(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneTimePtr(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneCrop(crop *Crop) *Crop {
+	if crop == nil {
+		return nil
+	}
+	return &Crop{
+		X:      cloneFloatPtr(crop.X),
+		Y:      cloneFloatPtr(crop.Y),
+		Width:  cloneFloatPtr(crop.Width),
+		Height: cloneFloatPtr(crop.Height),
+	}
+}
+
+func cloneCoverImage(cover *CoverImage) *CoverImage {
+	if cover == nil {
+		return nil
+	}
+	return &CoverImage{
+		MediaID:  cover.MediaID,
+		Crop:     cloneCrop(cover.Crop),
+		Rotation: cover.Rotation,
+	}
+}
+
+func cloneAny(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cloned := make(map[string]any, len(typed))
+		for key, entry := range typed {
+			cloned[key] = cloneAny(entry)
+		}
+		return cloned
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, entry := range typed {
+			cloned[index] = cloneAny(entry)
+		}
+		return cloned
+	case []string:
+		return append([]string(nil), typed...)
+	case CardReference:
+		return CardReference{CardID: typed.CardID}
+	default:
+		return value
+	}
+}
+
+func cloneProperties(properties map[string]any) map[string]any {
+	cloned := make(map[string]any, len(properties))
+	for key, value := range properties {
+		cloned[key] = cloneAny(value)
+	}
+	return cloned
+}
+
+func cloneContentBlocks(blocks []ContentBlock) []ContentBlock {
+	cloned := make([]ContentBlock, len(blocks))
+	for index, block := range blocks {
+		cloned[index] = ContentBlock{
+			ID:   block.ID,
+			Type: block.Type,
+			Data: cloneProperties(block.Data),
+		}
+	}
+	return cloned
+}
+
+func normalizeCard(card Card) Card {
+	if card.Aliases == nil {
+		card.Aliases = []string{}
+	}
+	if card.Properties == nil {
+		card.Properties = map[string]any{}
+	}
+	if card.ContentBlocks == nil {
+		card.ContentBlocks = []ContentBlock{}
+	}
+	return card
+}
+
+func cloneCard(card Card) Card {
+	card = normalizeCard(card)
+	cloned := card
+	cloned.ParentDocumentID = cloneStringPtr(card.ParentDocumentID)
+	cloned.SubtypeID = cloneStringPtr(card.SubtypeID)
+	cloned.CoverImage = cloneCoverImage(card.CoverImage)
+	cloned.Aliases = append([]string(nil), card.Aliases...)
+	cloned.Properties = cloneProperties(card.Properties)
+	cloned.ContentBlocks = cloneContentBlocks(card.ContentBlocks)
+	cloned.DeletedAt = cloneTimePtr(card.DeletedAt)
+	return cloned
+}
+
+func cloneCardType(cardType CardType) CardType {
+	if cardType.Subtypes == nil {
+		cardType.Subtypes = []CardSubtype{}
+	}
+	if cardType.PropertyDefinitions == nil {
+		cardType.PropertyDefinitions = []CardPropertyDefinition{}
+	}
+	cloned := cardType
+	cloned.Subtypes = append([]CardSubtype(nil), cardType.Subtypes...)
+	cloned.PropertyDefinitions = make([]CardPropertyDefinition, len(cardType.PropertyDefinitions))
+	for index, definition := range cardType.PropertyDefinitions {
+		cloned.PropertyDefinitions[index] = definition
+		if definition.Options != nil {
+			cloned.PropertyDefinitions[index].Options = append([]string(nil), definition.Options...)
+		}
+	}
+	return cloned
+}
+
+func cloneAudit(entry AuditEntry) AuditEntry {
+	cloned := entry
+	cloned.ChangedFields = append([]string(nil), entry.ChangedFields...)
+	return cloned
+}

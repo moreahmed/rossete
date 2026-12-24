@@ -8,7 +8,7 @@ import {
 	type Page,
 	type Route
 } from '@playwright/test';
-import type { World, WorldPage } from '#lib/api/worlds.ts';
+import type { World, WorldPage, WorldPreferences } from '#lib/api/worlds.ts';
 
 const APP_ORIGIN = 'http://127.0.0.1:4173';
 const API_ORIGIN = 'http://127.0.0.1:8080';
@@ -117,6 +117,34 @@ function worldPage(items: World[], nextCursor: string | null = null): WorldPage 
 	return { items, nextCursor };
 }
 
+function makePreferences(
+	worldId: string,
+	overrides: Partial<WorldPreferences> = {}
+): WorldPreferences {
+	return {
+		worldId,
+		ai: {
+			assistantEnabled: true,
+			entityDetectionEnabled: true,
+			autoLinkingEnabled: true
+		},
+		appearance: { colorMode: 'system', accentColor: null },
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		version: 1,
+		...overrides
+	};
+}
+
+function preferenceHeaders(
+	preferences: WorldPreferences,
+	canUpdatePreferences = true
+): Record<string, string> {
+	return {
+		etag: `"${preferences.version}"`,
+		'x-rossete-can-update-preferences': String(canUpdatePreferences)
+	};
+}
+
 async function fulfillJson(
 	route: Route,
 	status: number,
@@ -128,6 +156,15 @@ async function fulfillJson(
 		headers: { 'content-type': 'application/json', ...headers },
 		body: JSON.stringify(body)
 	});
+}
+
+async function readShellAppearance(
+	page: Page
+): Promise<{ theme: string | null; primary: string }> {
+	return page.evaluate(() => ({
+		theme: document.documentElement.getAttribute('data-theme'),
+		primary: document.documentElement.style.getPropertyValue('--rs-primary').trim()
+	}));
 }
 
 function isWorldsApi(url: URL): boolean {
@@ -537,6 +574,16 @@ test('settings preserve drafts across validation and conflicts, copy drafts, and
 				latest = getStep === 1 ? baseWorld : serverLatest;
 				return fulfillJson(route, 200, latest, { etag: `"${latest.version}"` });
 			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/preferences`
+			) {
+				const preferences = makePreferences(worldId, {
+					version: latest.version,
+					updatedAt: latest.updatedAt
+				});
+				return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+			}
 			if (request.method() === 'PATCH' && url.pathname === `/api/v1/worlds/${worldId}`) {
 				patchStep += 1;
 				if (patchStep === 1) {
@@ -719,6 +766,7 @@ test('non-owner sees no delete confirmation, keeps draft on 403, and gets a safe
 			ownerAccountId: '66666666-6666-4666-8666-666666666666',
 			version: 1
 		});
+		let canUpdatePreferences = false;
 
 		await page.route(
 			(url) => isWorldsApi(url),
@@ -736,6 +784,18 @@ test('non-owner sees no delete confirmation, keeps draft on 403, and gets a safe
 				}
 				if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}`) {
 					return fulfillJson(route, 200, otherOwnersWorld, { etag: '"1"' });
+				}
+				if (
+					request.method() === 'GET' &&
+					url.pathname === `/api/v1/worlds/${worldId}/preferences`
+				) {
+					const preferences = makePreferences(worldId, { version: 1 });
+					return fulfillJson(
+						route,
+						200,
+						preferences,
+						preferenceHeaders(preferences, canUpdatePreferences)
+					);
 				}
 				if (request.method() === 'PATCH' && url.pathname === `/api/v1/worlds/${worldId}`) {
 					return fulfillJson(route, 403, {
@@ -762,7 +822,6 @@ test('non-owner sees no delete confirmation, keeps draft on 403, and gets a safe
 		).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Delete World' })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Delete World' })).toHaveCount(0);
-
 		const nameInput = page.getByLabel('World name');
 		await nameInput.fill('Viewer Draft');
 		await page.getByRole('button', { name: 'Save changes' }).click();
@@ -771,6 +830,35 @@ test('non-owner sees no delete confirmation, keeps draft on 403, and gets a safe
 		);
 		await expect(nameInput).toHaveValue('Viewer Draft');
 		await expect(page.getByRole('status').filter({ hasText: 'saved' })).toHaveCount(0);
+
+		const preferencesSection = page.locator('section[aria-labelledby="preferences-heading"]');
+		await expect(
+			preferencesSection.getByText(
+				'You can view these preferences, but only World owners and World admins can change them.'
+			)
+		).toBeVisible();
+		await expect(
+			preferencesSection.getByRole('button', { name: 'Save preferences' })
+		).toHaveCount(0);
+		await expect(
+			preferencesSection.getByRole('button', { name: 'Reset to defaults' })
+		).toHaveCount(0);
+
+		// World admins are recognized through the server capability header even when
+		// they are not the World owner, without exposing role data in the resource schema.
+		canUpdatePreferences = true;
+		await page.reload();
+		await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+		await expect(
+			page
+				.locator('section[aria-labelledby="preferences-heading"]')
+				.getByRole('button', { name: 'Save preferences' })
+		).toBeVisible();
+		await expect(
+			page
+				.locator('section[aria-labelledby="preferences-heading"]')
+				.getByRole('button', { name: 'Reset to defaults' })
+		).toBeVisible();
 
 		await page.goto('/worlds');
 		await page.getByRole('tab', { name: 'Deleted Worlds' }).click();
@@ -1003,6 +1091,684 @@ test('service errors, network failures, empty state, and 404 World routes are re
 	const settingsAlert = main.getByRole('alert').filter({ hasText: 'World not found' });
 	await expect(settingsAlert).toBeVisible();
 	await expect(settingsAlert.getByRole('link', { name: 'Back to Worlds' })).toBeVisible();
+});
+
+test('preferences preview drafts, apply appearance after save, and confirm reset defaults', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.emulateMedia({ colorScheme: 'light' });
+
+	const worldId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+	const ownerAccountId = '99999999-9999-4999-8999-999999999999';
+	let world = makeWorld({
+		id: worldId,
+		ownerAccountId,
+		name: 'Preference World',
+		version: 2
+	});
+	let preferences = makePreferences(worldId, { version: 2 });
+	const patches: unknown[] = [];
+	let deleteAttempts = 0;
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && url.pathname === '/api/v1/worlds') {
+				return fulfillJson(route, 200, worldPage([world]));
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}`) {
+				return fulfillJson(route, 200, world, { etag: `"${world.version}"` });
+			}
+			if (url.pathname === `/api/v1/worlds/${worldId}/preferences`) {
+				if (request.method() === 'GET') {
+					return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+				}
+				if (request.method() === 'PATCH') {
+					expect(request.headers()['if-match']).toBe(`"${preferences.version}"`);
+					expect(request.headers()['content-type']).toContain('application/merge-patch+json');
+					patches.push(request.postDataJSON());
+					world = { ...world, version: preferences.version + 1 };
+					preferences = makePreferences(worldId, {
+						version: world.version,
+						updatedAt: '2026-01-03T12:00:00.000Z',
+						ai: {
+							assistantEnabled: false,
+							entityDetectionEnabled: true,
+							autoLinkingEnabled: true
+						},
+						appearance: { colorMode: 'dark', accentColor: '#112233' }
+					});
+					return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+				}
+				if (request.method() === 'DELETE') {
+					deleteAttempts += 1;
+					expect(request.headers()['if-match']).toBe(`"${preferences.version}"`);
+					if (deleteAttempts === 1) {
+						return fulfillJson(
+							route,
+							503,
+							{
+								code: 'service_unavailable',
+								message: 'World service is temporarily unavailable. Try again shortly.',
+								retryAfterSeconds: 5
+							},
+							{ 'retry-after': '5' }
+						);
+					}
+					if (deleteAttempts === 2) {
+						world = { ...world, version: preferences.version + 1 };
+						preferences = makePreferences(worldId, {
+							version: world.version,
+							updatedAt: '2026-01-04T12:00:00.000Z'
+						});
+					}
+					return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+				}
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/settings`);
+	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+	const preferencesSection = page.locator('section[aria-labelledby="preferences-heading"]');
+	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+
+	const systemRadio = preferencesSection.getByRole('radio', { name: /System/ });
+	const darkRadio = preferencesSection.getByRole('radio', { name: /Dark/ });
+	const assistantCheckbox = preferencesSection.getByRole('checkbox', {
+		name: /Contextual AI assistant/
+	});
+	const accentInput = preferencesSection.getByLabel(/Custom accent/);
+	const preview = preferencesSection.getByRole('img', { name: /Appearance preview/ });
+	const saveButton = preferencesSection.getByRole('button', { name: 'Save preferences' });
+	const resetButton = preferencesSection.getByRole('button', { name: 'Reset to defaults' });
+
+	// Defaults come from the server representation, not zero-value form inference.
+	await expect(systemRadio).toBeChecked();
+	await expect(assistantCheckbox).toBeChecked();
+	await expect(accentInput).toHaveValue('');
+	await expect(preview).toHaveAttribute('data-preview-theme', 'system');
+	await expect(preview).toHaveAttribute('data-preview-dirty', 'false');
+	await expect.poll(async () => (await readShellAppearance(page)).theme).toBe('light');
+
+	// Client validation keeps the draft and does not apply it to the active shell.
+	await darkRadio.check({ force: true });
+	await assistantCheckbox.uncheck();
+	await accentInput.fill('nothex');
+	await saveButton.click();
+	await expect(
+		preferencesSection.getByText('Use a six-digit hex color such as #4A88A0.')
+	).toBeVisible();
+	await expect(darkRadio).toBeChecked();
+	await expect(assistantCheckbox).not.toBeChecked();
+	await expect(accentInput).toHaveValue('nothex');
+	expect(patches).toHaveLength(0);
+	expect(await readShellAppearance(page)).toEqual({ theme: 'light', primary: '' });
+
+	await accentInput.fill('#112233');
+	await expect(preview).toHaveAttribute('data-preview-theme', 'dark');
+	await expect(preview).toHaveAttribute('data-preview-dirty', 'true');
+	await expect(preview).toHaveAttribute('aria-label', /with accent #112233 \(unsaved preview\)/);
+	expect(await readShellAppearance(page)).toEqual({ theme: 'light', primary: '' });
+
+	await saveButton.click();
+	await expect(
+		preferencesSection.getByRole('status').filter({ hasText: 'World preferences saved' })
+	).toBeVisible();
+	expect(patches).toEqual([
+		{
+			ai: { assistantEnabled: false },
+			appearance: { colorMode: 'dark', accentColor: '#112233' }
+		}
+	]);
+	await expect(preview).toHaveAttribute('data-preview-dirty', 'false');
+	await expect(preview).toHaveAttribute('data-preview-theme', 'dark');
+	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+	await expect
+		.poll(() => readShellAppearance(page))
+		.toEqual({ theme: 'dark', primary: '#112233' });
+
+	await resetButton.click();
+	const resetDialog = page.getByRole('dialog', { name: 'Reset preferences to defaults' });
+	await expect(resetDialog).toBeVisible();
+	await expect(resetDialog).toContainText('removes the World');
+	await expect(resetDialog).toContainText('Contextual AI assistant, Entity Detection, and Auto-linking');
+	await resetDialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(resetDialog).toBeHidden();
+	await expect(darkRadio).toBeChecked();
+	await expect(assistantCheckbox).not.toBeChecked();
+	await expect
+		.poll(() => readShellAppearance(page))
+		.toEqual({ theme: 'dark', primary: '#112233' });
+
+	await resetButton.click();
+	await expect(resetDialog).toBeVisible();
+	await resetDialog.getByRole('button', { name: 'Reset preferences' }).click();
+	await expect(resetDialog.getByRole('alert')).toContainText(
+		'World service is temporarily unavailable. Try again shortly. Try again in 5 seconds.'
+	);
+	await expect(resetDialog).toBeVisible();
+	await expect(darkRadio).toBeChecked();
+	await expect(assistantCheckbox).not.toBeChecked();
+	await resetDialog.getByRole('button', { name: 'Reset preferences' }).click();
+	await expect(resetDialog).toBeHidden();
+	await expect(
+		preferencesSection
+			.getByRole('status')
+			.filter({ hasText: 'World preferences reset to defaults' })
+	).toBeVisible();
+	await expect(systemRadio).toBeChecked();
+	await expect(assistantCheckbox).toBeChecked();
+	await expect(accentInput).toHaveValue('');
+	await expect(preview).toHaveAttribute('data-preview-theme', 'system');
+	await expect(preview).toHaveAttribute('data-preview-dirty', 'false');
+	await expect
+		.poll(() => readShellAppearance(page))
+		.toEqual({ theme: 'light', primary: '' });
+
+	// Reset is idempotent and reports that defaults were already in effect.
+	await resetButton.click();
+	await resetDialog.getByRole('button', { name: 'Reset preferences' }).click();
+	await expect(resetDialog).toBeHidden();
+	await expect(
+		preferencesSection
+			.getByRole('status')
+			.filter({ hasText: 'World preferences are already at defaults.' })
+	).toBeVisible();
+	expect(deleteAttempts).toBe(3);
+});
+
+test('preferences preserve drafts across conflicts and outages, copy drafts, and reload latest', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	await page.emulateMedia({ colorScheme: 'light' });
+
+	const worldId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+	let world = makeWorld({ id: worldId, name: 'Preference Conflict', version: 2 });
+	const initialPreferences = makePreferences(worldId, { version: 2 });
+	const latestPreferences = makePreferences(worldId, {
+		version: 3,
+		updatedAt: '2026-01-05T12:00:00.000Z',
+		ai: {
+			assistantEnabled: false,
+			entityDetectionEnabled: true,
+			autoLinkingEnabled: true
+		},
+		appearance: { colorMode: 'light', accentColor: null }
+	});
+	const savedPreferences = makePreferences(worldId, {
+		version: 4,
+		updatedAt: '2026-01-06T12:00:00.000Z',
+		ai: latestPreferences.ai,
+		appearance: { colorMode: 'light', accentColor: '#334455' }
+	});
+	let serveLatestPreferences = false;
+	let patchStep = 0;
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && url.pathname === '/api/v1/worlds') {
+				return fulfillJson(route, 200, worldPage([world]));
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}`) {
+				return fulfillJson(route, 200, world, { etag: `"${world.version}"` });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/preferences`
+			) {
+				const preferences = serveLatestPreferences ? latestPreferences : initialPreferences;
+				return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+			}
+			if (
+				request.method() === 'PATCH' &&
+				url.pathname === `/api/v1/worlds/${worldId}/preferences`
+			) {
+				patchStep += 1;
+				const expectedEtag = patchStep <= 5 ? '"2"' : '"3"';
+				expect(request.headers()['if-match']).toBe(expectedEtag);
+				if (patchStep === 1) {
+					return fulfillJson(route, 422, {
+						code: 'validation_error',
+						message: 'Request validation failed.',
+						fieldErrors: [
+							{
+								field: 'appearance.accentColor',
+								message: 'Accent color is not allowed by policy.'
+							},
+							{ field: 'appearance.unknown', message: 'Unsupported preference field.' }
+						]
+					});
+				}
+				if (patchStep === 2) {
+					return fulfillJson(
+						route,
+						503,
+						{
+							code: 'service_unavailable',
+							message: 'World service is temporarily unavailable. Try again shortly.',
+							retryAfterSeconds: 5
+						},
+						{ 'retry-after': '5' }
+					);
+				}
+				if (patchStep === 3) {
+					return route.abort('failed');
+				}
+				if (patchStep === 4 || patchStep === 5) {
+					serveLatestPreferences = true;
+					return fulfillJson(
+						route,
+						412,
+						{
+							code: 'precondition_failed',
+							message:
+								'The World preferences were modified by another request. Current version is 3. Reload and try again.'
+						},
+						{ etag: '"3"' }
+					);
+				}
+				expect(request.postDataJSON()).toEqual({
+					appearance: { accentColor: '#334455' }
+				});
+				world = { ...world, version: 4 };
+				return fulfillJson(route, 200, savedPreferences, preferenceHeaders(savedPreferences));
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/settings`);
+	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+	const preferencesSection = page.locator('section[aria-labelledby="preferences-heading"]');
+	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+	const autoLinkingCheckbox = preferencesSection.getByRole('checkbox', { name: /Auto-linking/ });
+	const assistantCheckbox = preferencesSection.getByRole('checkbox', {
+		name: /Contextual AI assistant/
+	});
+	const accentInput = preferencesSection.getByLabel(/Custom accent/);
+	const saveButton = preferencesSection.getByRole('button', { name: 'Save preferences' });
+
+	await autoLinkingCheckbox.uncheck();
+	await accentInput.fill('#112233');
+
+	// Field-level 422 keeps the draft and surfaces unmapped field errors generally.
+	await saveButton.click();
+	await expect(
+		preferencesSection.getByText('Accent color is not allowed by policy.')
+	).toBeVisible();
+	await expect(preferencesSection.getByRole('alert')).toContainText(
+		'appearance.unknown: Unsupported preference field.'
+	);
+	await expect(autoLinkingCheckbox).not.toBeChecked();
+	await expect(accentInput).toHaveValue('#112233');
+
+	// Unavailable and network failures retain drafts and never report success.
+	await saveButton.click();
+	await expect(preferencesSection.getByRole('alert')).toContainText(
+		'World service is temporarily unavailable. Try again shortly. Try again in 5 seconds.'
+	);
+	await expect(autoLinkingCheckbox).not.toBeChecked();
+	await expect(accentInput).toHaveValue('#112233');
+	await saveButton.click();
+	await expect(preferencesSection.getByRole('alert')).toContainText(
+		'Unable to reach the World service. Check your connection and try again.'
+	);
+	await expect(autoLinkingCheckbox).not.toBeChecked();
+	await expect(accentInput).toHaveValue('#112233');
+	await expect(
+		preferencesSection.getByRole('status').filter({ hasText: 'World preferences saved' })
+	).toHaveCount(0);
+
+	// Stale writes keep the draft and offer copy/reload rather than overwriting it.
+	await saveButton.click();
+	const conflictAlert = preferencesSection
+		.getByRole('alert')
+		.filter({ hasText: 'modified by another request' });
+	await expect(conflictAlert).toBeVisible();
+	await expect(conflictAlert).toContainText('Your preference draft is still in the form.');
+	await expect(autoLinkingCheckbox).not.toBeChecked();
+	await expect(accentInput).toHaveValue('#112233');
+	await conflictAlert.getByRole('button', { name: 'Copy preference draft' }).click();
+	await expect(
+		preferencesSection.getByRole('status').filter({ hasText: 'Preference draft copied' })
+	).toBeVisible();
+	const clipboardText = await page.evaluate(() => navigator.clipboard.readText());
+	expect(clipboardText).toContain('"autoLinkingEnabled": false');
+	expect(clipboardText).toContain('"accentColor": "#112233"');
+	await conflictAlert.getByRole('button', { name: 'Keep my draft' }).click();
+	await expect(conflictAlert).toBeHidden();
+	await expect(autoLinkingCheckbox).not.toBeChecked();
+
+	await saveButton.click();
+	await expect(conflictAlert).toBeVisible();
+	await conflictAlert.getByRole('button', { name: 'Reload latest preferences' }).click();
+	await expect(
+		preferencesSection
+			.getByRole('status')
+			.filter({ hasText: 'Latest preferences loaded' })
+	).toBeVisible();
+	await expect(preferencesSection.getByRole('radio', { name: /Light/ })).toBeChecked();
+	await expect(assistantCheckbox).not.toBeChecked();
+	await expect(autoLinkingCheckbox).toBeChecked();
+	await expect(accentInput).toHaveValue('');
+
+	await accentInput.fill('#334455');
+	await saveButton.click();
+	await expect(
+		preferencesSection.getByRole('status').filter({ hasText: 'World preferences saved' })
+	).toBeVisible();
+	await expect
+		.poll(() => readShellAppearance(page))
+		.toEqual({ theme: 'light', primary: '#334455' });
+	expect(patchStep).toBe(6);
+});
+
+test('preferences show unavailable retry state and safe server permission fallback', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+	const world = makeWorld({ id: worldId, name: 'Preference Access', version: 2 });
+	const preferences = makePreferences(worldId, { version: 2 });
+	let preferencesUnavailable = true;
+	let preferencePatchAttempts = 0;
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && url.pathname === '/api/v1/worlds') {
+				return fulfillJson(route, 200, worldPage([world]));
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}`) {
+				return fulfillJson(route, 200, world, { etag: '"2"' });
+			}
+			if (url.pathname === `/api/v1/worlds/${worldId}/preferences`) {
+				if (request.method() === 'GET') {
+					if (preferencesUnavailable) {
+						return fulfillJson(
+							route,
+							503,
+							{
+								code: 'service_unavailable',
+								message: 'World service is temporarily unavailable. Try again shortly.',
+								retryAfterSeconds: 5
+							},
+							{ 'retry-after': '5' }
+						);
+					}
+					return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
+				}
+				if (request.method() === 'PATCH') {
+					preferencePatchAttempts += 1;
+					expect(request.headers()['if-match']).toBe('"2"');
+					return fulfillJson(route, 403, {
+						code: 'forbidden',
+						message: 'You do not have permission to update preferences for this World.'
+					});
+				}
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/settings`);
+	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+	const preferencesSection = page.locator('section[aria-labelledby="preferences-heading"]');
+	await expect(preferencesSection.getByRole('alert')).toContainText(
+		'World service is temporarily unavailable'
+	);
+	await expect(
+		preferencesSection.getByRole('button', { name: 'Save preferences' })
+	).toHaveCount(0);
+	await expect(
+		preferencesSection.getByRole('link', { name: 'Back to active Worlds' })
+	).toBeVisible();
+
+	preferencesUnavailable = false;
+	await preferencesSection.getByRole('button', { name: 'Retry' }).click();
+	await expect(
+		preferencesSection.getByRole('button', { name: 'Save preferences' })
+	).toBeVisible();
+	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+	await expect.poll(async () => (await readShellAppearance(page)).theme).not.toBeNull();
+
+	// Server authorization remains authoritative even when the capability header allows edits.
+	await preferencesSection.getByLabel(/Custom accent/).fill('#445566');
+	await preferencesSection.getByRole('button', { name: 'Save preferences' }).click();
+	await expect(preferencesSection.getByRole('alert')).toContainText(
+		'You do not have permission to update preferences for this World.'
+	);
+	await expect(
+		preferencesSection.getByRole('button', { name: 'Save preferences' })
+	).toHaveCount(0);
+	await expect(
+		preferencesSection.getByRole('button', { name: 'Reset to defaults' })
+	).toHaveCount(0);
+	await expect(
+		preferencesSection.getByText(
+			'You do not have permission to change preferences for this World. The effective settings are unavailable for editing.'
+		)
+	).toBeVisible();
+	expect(preferencePatchAttempts).toBe(1);
+});
+
+test('preferences show deleted and not-found states without controls', async ({ page, context }) => {
+	await loginSuperAdmin(page, context);
+	const deletedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+	const missingPreferencesId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+	const deletedWorld = makeWorld({
+		id: deletedId,
+		name: 'Deleted Preference World',
+		status: 'deleted',
+		deletedAt: '2026-03-01T10:00:00.000Z',
+		version: 2
+	});
+	const activeWorld = makeWorld({
+		id: missingPreferencesId,
+		name: 'Missing Preference World',
+		version: 2
+	});
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && url.pathname === '/api/v1/worlds') {
+				return fulfillJson(route, 200, worldPage([activeWorld]));
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${deletedId}`) {
+				return fulfillJson(route, 200, deletedWorld, { etag: '"2"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${missingPreferencesId}`
+			) {
+				return fulfillJson(route, 200, activeWorld, { etag: '"2"' });
+			}
+			if (request.method() === 'GET' && url.pathname.endsWith('/preferences')) {
+				return fulfillJson(route, 404, {
+					code: 'world_not_found',
+					message: 'World was not found.'
+				});
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${deletedId}/settings`);
+	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+	const deletedSection = page.locator('section[aria-labelledby="preferences-heading"]');
+	await expect(deletedSection).toContainText(
+		'Preferences are unavailable because this World is deleted.'
+	);
+	await expect(
+		deletedSection.getByRole('button', { name: 'Save preferences' })
+	).toHaveCount(0);
+	await expect(
+		deletedSection.getByRole('button', { name: 'Reset to defaults' })
+	).toHaveCount(0);
+
+	await page.goto(`/worlds/${missingPreferencesId}/settings`);
+	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+	const missingSection = page.locator('section[aria-labelledby="preferences-heading"]');
+	await expect(missingSection.getByRole('alert')).toContainText('World not found');
+	await expect(
+		missingSection.getByRole('link', { name: 'Back to active Worlds' })
+	).toBeVisible();
+	await expect(missingSection.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+	await expect(
+		missingSection.getByRole('button', { name: 'Save preferences' })
+	).toHaveCount(0);
+});
+
+test('super-admin can view, update, persist, switch shell light theme, and reset World preferences against backend', async ({
+	page,
+	context
+}) => {
+	const session = await loginSuperAdmin(page, context);
+	const suffix = uniqueSuffix();
+	const createRes = await page.request.post(`${API_ORIGIN}/api/v1/worlds`, {
+		headers: { authorization: `Bearer ${session.token}` },
+		data: {
+			name: `E2E Prefs ${suffix}`,
+			description: 'Real-backend ROS-003 verification.'
+		}
+	});
+	expect(createRes.status(), await createRes.text()).toBe(201);
+	const createdWorld = (await createRes.json()) as World;
+	const worldId = createdWorld.id;
+
+	try {
+		await page.goto(`/worlds/${worldId}/settings`);
+		await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+		const preferencesSection = page.locator('section[aria-labelledby="preferences-heading"]');
+		await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+
+		const systemRadio = preferencesSection.getByRole('radio', { name: /System/ });
+		const lightRadio = preferencesSection.getByRole('radio', { name: /Light/ });
+		const assistantCheckbox = preferencesSection.getByRole('checkbox', {
+			name: /Contextual AI assistant/
+		});
+		const entityDetectionCheckbox = preferencesSection.getByRole('checkbox', {
+			name: /Entity Detection/
+		});
+		const autoLinkingCheckbox = preferencesSection.getByRole('checkbox', {
+			name: /Auto-linking/
+		});
+		const accentInput = preferencesSection.getByLabel(/Custom accent/);
+
+		// Server-initialized defaults.
+		await expect(systemRadio).toBeChecked();
+		await expect(assistantCheckbox).toBeChecked();
+		await expect(entityDetectionCheckbox).toBeChecked();
+		await expect(autoLinkingCheckbox).toBeChecked();
+		await expect(accentInput).toHaveValue('');
+
+		// Save light appearance, custom accent, and AI gates to the real backend.
+		await lightRadio.check({ force: true });
+		await accentInput.fill('#4A88A0');
+		await assistantCheckbox.uncheck();
+		await autoLinkingCheckbox.uncheck();
+		await preferencesSection.getByRole('button', { name: 'Save preferences' }).click();
+		await expect(
+			preferencesSection.getByRole('status').filter({ hasText: 'World preferences saved' })
+		).toBeVisible();
+		await expect
+			.poll(() => readShellAppearance(page))
+			.toEqual({ theme: 'light', primary: '#4A88A0' });
+
+		// Verify shell chrome actually switches to light-theme tokens.
+		const shellColors = await page.evaluate(() => {
+			const topbar = document.querySelector('.rs-topbar');
+			const rail = document.querySelector('.rs-rail');
+			return {
+				topbarBg: topbar ? getComputedStyle(topbar).backgroundColor : '',
+				railBg: rail ? getComputedStyle(rail).backgroundColor : ''
+			};
+		});
+		expect(shellColors.topbarBg).toContain('247, 249, 251');
+		expect(shellColors.railBg).toContain('247, 249, 251');
+
+		// Persists across full reload and navigation within the World.
+		await page.reload();
+		await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
+		await expect(lightRadio).toBeChecked();
+		await expect(accentInput).toHaveValue('#4A88A0');
+		await expect(assistantCheckbox).not.toBeChecked();
+		await expect(entityDetectionCheckbox).toBeChecked();
+		await expect(autoLinkingCheckbox).not.toBeChecked();
+		await expect
+			.poll(() => readShellAppearance(page))
+			.toEqual({ theme: 'light', primary: '#4A88A0' });
+
+		await page.getByRole('main').getByRole('link', { name: 'View World' }).click();
+		await expect(page.getByRole('heading', { name: createdWorld.name, level: 1 })).toBeVisible();
+		await expect
+			.poll(() => readShellAppearance(page))
+			.toEqual({ theme: 'light', primary: '#4A88A0' });
+
+		// Leaving the World clears the World-specific shell appearance.
+		await page.getByRole('main').getByRole('link', { name: 'All Worlds' }).click();
+		await expect(page.getByRole('heading', { name: 'Worlds', level: 1 })).toBeVisible();
+		await expect.poll(() => readShellAppearance(page)).toEqual({ theme: null, primary: '' });
+
+		// Return and reset preferences to defaults, confirming idempotency.
+		await page.goto(`/worlds/${worldId}/settings`);
+		await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
+		await preferencesSection.getByRole('button', { name: 'Reset to defaults' }).click();
+		const resetDialog = page.getByRole('dialog', { name: 'Reset preferences to defaults' });
+		await resetDialog.getByRole('button', { name: 'Reset preferences' }).click();
+		await expect(resetDialog).toBeHidden();
+		await expect(
+			preferencesSection
+				.getByRole('status')
+				.filter({ hasText: 'World preferences reset to defaults' })
+		).toBeVisible();
+		await expect(systemRadio).toBeChecked();
+		await expect(assistantCheckbox).toBeChecked();
+		await expect(entityDetectionCheckbox).toBeChecked();
+		await expect(autoLinkingCheckbox).toBeChecked();
+		await expect(accentInput).toHaveValue('');
+
+		await preferencesSection.getByRole('button', { name: 'Reset to defaults' }).click();
+		await resetDialog.getByRole('button', { name: 'Reset preferences' }).click();
+		await expect(resetDialog).toBeHidden();
+		await expect(
+			preferencesSection
+				.getByRole('status')
+				.filter({ hasText: 'World preferences are already at defaults.' })
+		).toBeVisible();
+	} finally {
+		const latest = await page.request.get(`${API_ORIGIN}/api/v1/worlds/${worldId}`, {
+			headers: { authorization: `Bearer ${session.token}` }
+		});
+		if (latest.ok()) {
+			const latestWorld = (await latest.json()) as World;
+			await page.request.delete(`${API_ORIGIN}/api/v1/worlds/${worldId}`, {
+				headers: {
+					authorization: `Bearer ${session.token}`,
+					'if-match': `"${latestWorld.version}"`
+				}
+			});
+		}
+	}
 });
 
 test('unauthenticated visitors are redirected from Worlds to sign in', async ({ page }) => {

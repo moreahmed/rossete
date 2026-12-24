@@ -23,6 +23,15 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 	if err != nil {
 		return err
 	}
+	preferences := effectivePreferences(world.Preferences)
+	preferencesJSON, err := json.Marshal(preferences)
+	if err != nil {
+		return err
+	}
+	preferencesUpdatedAt := world.PreferencesUpdatedAt
+	if preferencesUpdatedAt.IsZero() {
+		preferencesUpdatedAt = world.UpdatedAt
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -30,11 +39,12 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `INSERT INTO worlds
-		(id, owner_account_id, name, description, genre, theme, status, created_at, updated_at, deleted_at, version)
-		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11)`,
+		(id, owner_account_id, name, description, genre, theme, preferences, preferences_updated_at,
+		 status, created_at, updated_at, deleted_at, version)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13)`,
 		normalizeID(world.ID), normalizeID(world.OwnerAccountID), world.Name, world.Description,
-		world.Genre, string(themeJSON), string(world.Status), world.CreatedAt, world.UpdatedAt,
-		world.DeletedAt, world.Version)
+		world.Genre, string(themeJSON), string(preferencesJSON), preferencesUpdatedAt,
+		string(world.Status), world.CreatedAt, world.UpdatedAt, world.DeletedAt, world.Version)
 	if err != nil {
 		return mapWorldPostgresError(err)
 	}
@@ -110,6 +120,15 @@ func (r *PostgresRepository) Update(ctx context.Context, world World, expectedVe
 	if err != nil {
 		return err
 	}
+	preferences := effectivePreferences(world.Preferences)
+	preferencesJSON, err := json.Marshal(preferences)
+	if err != nil {
+		return err
+	}
+	preferencesUpdatedAt := world.PreferencesUpdatedAt
+	if preferencesUpdatedAt.IsZero() {
+		preferencesUpdatedAt = world.UpdatedAt
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -118,9 +137,11 @@ func (r *PostgresRepository) Update(ctx context.Context, world World, expectedVe
 
 	result, err := tx.ExecContext(ctx, `UPDATE worlds SET
 		name = $2, description = $3, genre = $4, theme = $5::jsonb,
-		status = $6, updated_at = $7, deleted_at = $8, version = $9
-		WHERE id = $1 AND version = $10`,
+		preferences = $6::jsonb, preferences_updated_at = $7,
+		status = $8, updated_at = $9, deleted_at = $10, version = $11
+		WHERE id = $1 AND version = $12`,
 		normalizeID(world.ID), world.Name, world.Description, world.Genre, string(themeJSON),
+		string(preferencesJSON), preferencesUpdatedAt,
 		string(world.Status), world.UpdatedAt, world.DeletedAt, world.Version, expectedVersion)
 	if err != nil {
 		return mapWorldPostgresError(err)
@@ -167,8 +188,8 @@ func (r *PostgresRepository) CanAccessWorld(ctx context.Context, actorID, worldI
 	return exists, err
 }
 
-const worldColumns = `id, owner_account_id, name, description, genre, theme, status,
-	created_at, updated_at, deleted_at, version`
+const worldColumns = `id, owner_account_id, name, description, genre, theme, preferences,
+	preferences_updated_at, status, created_at, updated_at, deleted_at, version`
 
 type worldRowScanner interface {
 	Scan(dest ...any) error
@@ -177,10 +198,11 @@ type worldRowScanner interface {
 func scanWorld(row worldRowScanner) (World, error) {
 	var world World
 	var description, genre sql.NullString
-	var themeRaw []byte
+	var themeRaw, preferencesRaw []byte
 	var deletedAt sql.NullTime
 	err := row.Scan(&world.ID, &world.OwnerAccountID, &world.Name, &description, &genre,
-		&themeRaw, &world.Status, &world.CreatedAt, &world.UpdatedAt, &deletedAt, &world.Version)
+		&themeRaw, &preferencesRaw, &world.PreferencesUpdatedAt, &world.Status,
+		&world.CreatedAt, &world.UpdatedAt, &deletedAt, &world.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return World{}, ErrWorldNotFound
 	}
@@ -197,6 +219,17 @@ func scanWorld(row worldRowScanner) (World, error) {
 		if err := json.Unmarshal(themeRaw, &world.Theme); err != nil {
 			return World{}, err
 		}
+	}
+	if len(preferencesRaw) > 0 {
+		if err := json.Unmarshal(preferencesRaw, &world.Preferences); err != nil {
+			return World{}, err
+		}
+	}
+	if !preferencesInitialized(world.Preferences) {
+		world.Preferences = DefaultPreferences()
+	}
+	if world.PreferencesUpdatedAt.IsZero() {
+		world.PreferencesUpdatedAt = world.UpdatedAt
 	}
 	if deletedAt.Valid {
 		world.DeletedAt = &deletedAt.Time
