@@ -10,8 +10,10 @@
 		etagForCardType,
 		getCardType,
 		listCardTypes,
+		reactivateCardType,
 		updateCardType,
 		type CardCapabilities,
+		type CardSubtype,
 		type CardType
 	} from '#lib/api/cards.ts';
 	import { getWorld as fetchWorld, type World } from '#lib/api/worlds.ts';
@@ -98,11 +100,38 @@
 	let archiveError = $state<string | null>(null);
 	let archiveConflict = $state(false);
 
+	let subtypeArchiveTarget = $state<{ type: CardType; subtype: CardSubtype } | null>(null);
+	let subtypeArchiveEtag = $state('');
+	let subtypeArchiveOpen = $state(false);
+	let subtypeArchiving = $state(false);
+	let subtypeArchiveError = $state<string | null>(null);
+	let subtypeArchiveConflict = $state(false);
+	let subtypeReactivatingId = $state<string | null>(null);
+	let reactivatingTypeId = $state<string | null>(null);
+
 	let canManage = $derived(
 		!permissionDenied &&
 			(capabilities.canManageTypes ??
 				(Boolean(world) &&
 					(data.session.isSuperAdmin || data.session.account?.id === world?.ownerAccountId)))
+	);
+	let activeTypes = $derived(types.filter((type) => type.status !== 'archived'));
+	let archivedTypes = $derived(canManage ? types.filter((type) => type.status === 'archived') : []);
+	let activeFormSubtypeCount = $derived(
+		form.subtypes.filter((subtype) => subtype.status !== 'archived').length
+	);
+	let archivedFormSubtypeCount = $derived(
+		form.subtypes.filter((subtype) => subtype.status === 'archived').length
+	);
+	let typeActionBusy = $derived(
+		Boolean(
+			loadingForm ||
+			saving ||
+			archiving ||
+			subtypeArchiving ||
+			subtypeReactivatingId ||
+			reactivatingTypeId
+		)
 	);
 
 	function mergeCapabilities(current: CardCapabilities, next: CardCapabilities): CardCapabilities {
@@ -151,7 +180,7 @@
 	}
 
 	async function refreshTypes(id: string, seq = requestSeq) {
-		const result = await listCardTypes(id);
+		const result = await listCardTypes(id, { includeArchived: true });
 		if (seq !== requestSeq) return;
 		types = result.items;
 		capabilities = mergeCapabilities(capabilities, result.capabilities);
@@ -232,7 +261,10 @@
 			canManageTypes: null
 		};
 		try {
-			const [worldResult, typesResult] = await Promise.all([fetchWorld(id), listCardTypes(id)]);
+			const [worldResult, typesResult] = await Promise.all([
+				fetchWorld(id),
+				listCardTypes(id, { includeArchived: true })
+			]);
 			if (seq !== requestSeq) return;
 			world = worldResult.world;
 			types = typesResult.items;
@@ -383,13 +415,59 @@
 		}
 	}
 
+	function clearSubtypeErrors() {
+		const next: Record<string, string> = {};
+		for (const [key, message] of Object.entries(fieldErrors)) {
+			if (key === 'subtypes' || key.startsWith('subtype.')) continue;
+			next[key] = message;
+		}
+		fieldErrors = next;
+	}
+
 	function addSubtype() {
-		if (form.subtypes.length >= 100) return;
-		form.subtypes = [...form.subtypes, emptySubtypeFormValue()];
+		if (activeFormSubtypeCount >= 100) return;
+		clearSubtypeErrors();
+		const firstArchived = form.subtypes.findIndex((subtype) => subtype.status === 'archived');
+		if (firstArchived === -1) {
+			form.subtypes = [...form.subtypes, emptySubtypeFormValue()];
+		} else {
+			form.subtypes = [
+				...form.subtypes.slice(0, firstArchived),
+				emptySubtypeFormValue(),
+				...form.subtypes.slice(firstArchived)
+			];
+		}
 	}
 
 	function removeSubtype(index: number) {
+		if (form.subtypes[index]?.status === 'archived') return;
+		clearSubtypeErrors();
 		form.subtypes = form.subtypes.filter((_, current) => current !== index);
+	}
+
+	function reactivateSubtypeRow(index: number) {
+		const row = form.subtypes[index];
+		if (!row || row.status !== 'archived') return;
+		if (activeFormSubtypeCount >= 100) {
+			fieldErrors = {
+				...fieldErrors,
+				subtypes: 'A Card type may define at most 100 active subtypes.'
+			};
+			return;
+		}
+		clearSubtypeErrors();
+		const remaining = form.subtypes.filter((_, current) => current !== index);
+		const reactivated = { ...row, status: 'active' as const };
+		const firstArchived = remaining.findIndex((subtype) => subtype.status === 'archived');
+		if (firstArchived === -1) {
+			form.subtypes = [...remaining, reactivated];
+		} else {
+			form.subtypes = [
+				...remaining.slice(0, firstArchived),
+				reactivated,
+				...remaining.slice(firstArchived)
+			];
+		}
 	}
 
 	function addProperty() {
@@ -625,20 +703,205 @@
 			archiveTarget = null;
 			archiveEtag = '';
 			await refreshTypes(worldId);
-			pageStatus = `Card type "${archivedName}" archived. Existing Cards keep their values.`;
+			pageStatus = `Card type "${archivedName}" archived. Existing Cards keep their values and classification; reactivate it from Archived Card types to make it selectable again.`;
 		} catch (error) {
 			if (isCardConflict(error)) {
 				archiveConflict = true;
-				archiveError = `${cardErrorText(error)} The Card type was not archived. Reload the latest type or check whether active Cards still use it.`;
+				archiveError = `${cardErrorText(error)} The Card type was not archived. Reload the latest type and try again.`;
 			} else {
 				archiveError = `${cardErrorText(error)} The Card type was not archived.`;
 			}
 			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
-			if (error instanceof CardApiError && (error.status === 404 || error.status === 409)) {
-				// Reload the list below so archived or in-use state stays accurate.
-			}
 		} finally {
 			archiving = false;
+		}
+	}
+
+	function replaceType(updated: CardType) {
+		types = types.map((entry) => (entry.id === updated.id ? updated : entry));
+		if (editingType?.id === updated.id) editingType = updated;
+	}
+
+	async function reactivateType(type: CardType) {
+		if (!canManage || typeActionBusy) return;
+		pageAlert = null;
+		pageStatus = null;
+		reactivatingTypeId = type.id;
+		try {
+			const latestResult = await getCardType(worldId, type.id);
+			capabilities = mergeCapabilities(capabilities, latestResult.capabilities);
+			const latest = latestResult.cardType;
+			if (latest.status === 'active') {
+				replaceType(latest);
+				return;
+			}
+			const result = await reactivateCardType(
+				worldId,
+				type.id,
+				etagForCardType(latest, latestResult.etag)
+			);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			replaceType(result.cardType);
+			pageStatus = `Card type "${result.cardType.name}" reactivated. Its active subtypes are selectable again.`;
+		} catch (error) {
+			pageAlert = `${cardErrorText(error)} The Card type was not reactivated.`;
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+			if (
+				error instanceof CardApiError &&
+				(error.status === 404 || error.status === 409 || error.status === 412)
+			) {
+				await refreshTypes(worldId).catch(() => undefined);
+			}
+		} finally {
+			reactivatingTypeId = null;
+		}
+	}
+
+	async function openArchiveSubtype(type: CardType, subtype: CardSubtype) {
+		if (!canManage || typeActionBusy) return;
+		pageAlert = null;
+		pageStatus = null;
+		subtypeArchiveError = null;
+		subtypeArchiveConflict = false;
+		try {
+			const result = await getCardType(worldId, type.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.cardType;
+			const latestSubtype = latest.subtypes.find((entry) => entry.id === subtype.id) ?? null;
+			if (!latestSubtype) {
+				await refreshTypes(worldId);
+				pageAlert = 'That subtype was not found on the latest Card type.';
+				return;
+			}
+			if (latestSubtype.status === 'archived') {
+				replaceType(latest);
+				pageAlert = `Subtype "${latestSubtype.name}" is already archived.`;
+				return;
+			}
+			subtypeArchiveTarget = { type: latest, subtype: latestSubtype };
+			subtypeArchiveEtag = etagForCardType(latest, result.etag);
+			subtypeArchiveOpen = true;
+		} catch (error) {
+			pageAlert = cardErrorText(error);
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		}
+	}
+
+	function closeSubtypeArchiveDialog() {
+		if (subtypeArchiving) return;
+		subtypeArchiveOpen = false;
+		subtypeArchiveTarget = null;
+		subtypeArchiveEtag = '';
+		subtypeArchiveError = null;
+		subtypeArchiveConflict = false;
+	}
+
+	async function reloadSubtypeArchiveTarget() {
+		if (!subtypeArchiveTarget || subtypeArchiving) return;
+		try {
+			const result = await getCardType(worldId, subtypeArchiveTarget.type.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.cardType;
+			const latestSubtype =
+				latest.subtypes.find((entry) => entry.id === subtypeArchiveTarget?.subtype.id) ?? null;
+			if (!latestSubtype || latestSubtype.status === 'archived') {
+				replaceType(latest);
+				await refreshTypes(worldId);
+				subtypeArchiveOpen = false;
+				subtypeArchiveTarget = null;
+				pageAlert = 'The subtype is already archived in the latest version.';
+				return;
+			}
+			replaceType(latest);
+			subtypeArchiveTarget = { type: latest, subtype: latestSubtype };
+			subtypeArchiveEtag = etagForCardType(latest, result.etag);
+			subtypeArchiveError = null;
+			subtypeArchiveConflict = false;
+		} catch (error) {
+			subtypeArchiveError = cardErrorText(error);
+		}
+	}
+
+	async function confirmArchiveSubtype() {
+		if (!subtypeArchiveTarget || subtypeArchiving) return;
+		subtypeArchiving = true;
+		subtypeArchiveError = null;
+		subtypeArchiveConflict = false;
+		try {
+			const { type, subtype } = subtypeArchiveTarget;
+			const nextSubtypes = type.subtypes
+				.filter((entry) => entry.status !== 'archived' && entry.id !== subtype.id)
+				.map((entry) => ({ id: entry.id, name: entry.name }));
+			const result = await updateCardType(
+				worldId,
+				type.id,
+				{ subtypes: nextSubtypes },
+				subtypeArchiveEtag
+			);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			replaceType(result.cardType);
+			subtypeArchiveOpen = false;
+			subtypeArchiveTarget = null;
+			subtypeArchiveEtag = '';
+			pageStatus = `Subtype "${subtype.name}" archived. Existing Cards keep their subtype; new assignments cannot use it until it is reactivated.`;
+		} catch (error) {
+			if (isCardConflict(error)) {
+				subtypeArchiveConflict = true;
+				subtypeArchiveError = `${cardErrorText(error)} The subtype was not archived. Reload the latest type and try again.`;
+			} else {
+				subtypeArchiveError = `${cardErrorText(error)} The subtype was not archived.`;
+			}
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		} finally {
+			subtypeArchiving = false;
+		}
+	}
+
+	async function reactivateSubtype(type: CardType, subtype: CardSubtype) {
+		if (!canManage || typeActionBusy) return;
+		pageAlert = null;
+		pageStatus = null;
+		subtypeReactivatingId = subtype.id;
+		try {
+			const latestResult = await getCardType(worldId, type.id);
+			capabilities = mergeCapabilities(capabilities, latestResult.capabilities);
+			const latest = latestResult.cardType;
+			const latestSubtype = latest.subtypes.find((entry) => entry.id === subtype.id) ?? null;
+			if (!latestSubtype) {
+				await refreshTypes(worldId);
+				pageAlert = 'That subtype was not found on the latest Card type.';
+				return;
+			}
+			if (latestSubtype.status !== 'archived') {
+				replaceType(latest);
+				return;
+			}
+			const nextSubtypes = [
+				...latest.subtypes
+					.filter((entry) => entry.status !== 'archived')
+					.map((entry) => ({ id: entry.id, name: entry.name })),
+				{ id: latestSubtype.id, name: latestSubtype.name }
+			];
+			const result = await updateCardType(
+				worldId,
+				type.id,
+				{ subtypes: nextSubtypes },
+				etagForCardType(latest, latestResult.etag)
+			);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			replaceType(result.cardType);
+			pageStatus = `Subtype "${latestSubtype.name}" reactivated and is available for new assignments.`;
+		} catch (error) {
+			pageAlert = `${cardErrorText(error)} The subtype was not reactivated.`;
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+			if (
+				error instanceof CardApiError &&
+				(error.status === 404 || error.status === 409 || error.status === 412)
+			) {
+				await refreshTypes(worldId).catch(() => undefined);
+			}
+		} finally {
+			subtypeReactivatingId = null;
 		}
 	}
 
@@ -676,7 +939,7 @@
 			<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">Card types</h1>
 			<p class="mt-2 text-sm leading-6 text-muted-foreground">
 				Configure World-specific Card types, subtypes, and typed property definitions. Archiving
-				prevents new selection without rewriting existing Cards.
+				preserves existing Cards and archived definitions can be reactivated by authorized managers.
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
@@ -766,7 +1029,7 @@
 				class="rounded-lg border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground"
 			>
 				You can view active Card types, but only World owners or administrators with Card-type
-				management permission can create, edit, or archive them.
+				management permission can create, edit, archive, or reactivate them.
 			</p>
 		{/if}
 
@@ -924,65 +1187,120 @@
 							Subtypes
 						</legend>
 						<p class="text-xs text-muted-foreground">
-							Subtypes are optional. Existing subtype IDs are preserved when editing so Cards keep
-							their subtype references.
+							Active subtypes are available for new Cards. Removing an existing active subtype
+							archives it when you save, while existing Cards keep their stored subtype reference.
+							Reactivate an archived subtype to include it in the active set again.
 						</p>
 						{#if fieldErrors.subtypes}
 							<p class="text-xs text-danger">{fieldErrors.subtypes}</p>
 						{/if}
-						{#if form.subtypes.length === 0}
-							<p class="text-sm text-muted-foreground">No subtypes defined.</p>
-						{:else}
-							<ul class="space-y-2">
-								{#each form.subtypes as subtype, index (subtype.id || `new-${index}`)}
-									{@const error = subtypeError(index)}
-									<li class="flex flex-wrap items-end gap-2">
-										<div class="min-w-[14rem] flex-1">
-											<label
-												for={`subtype-name-${index}`}
-												class="block text-xs text-muted-foreground"
+						<div class="space-y-2">
+							<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+								Active subtypes
+							</h3>
+							{#if activeFormSubtypeCount === 0}
+								<p class="text-sm text-muted-foreground">No active subtypes defined.</p>
+							{:else}
+								<ul class="space-y-2">
+									{#each form.subtypes as subtype, index (subtype.id || `new-${index}-${subtype.status}`)}
+										{#if subtype.status !== 'archived'}
+											{@const error = subtypeError(index)}
+											<li class="flex flex-wrap items-end gap-2">
+												<div class="min-w-[14rem] flex-1">
+													<label
+														for={`subtype-name-${index}`}
+														class="block text-xs text-muted-foreground"
+													>
+														Subtype {index + 1} name
+													</label>
+													<input
+														id={`subtype-name-${index}`}
+														type="text"
+														class="rs-control mt-1 w-full px-3 py-2 text-sm"
+														maxlength="120"
+														disabled={saving}
+														value={subtype.name}
+														oninput={(event) => (subtype.name = event.currentTarget.value)}
+														aria-invalid={error ? 'true' : undefined}
+														aria-describedby={describedBy(error && `subtype-name-${index}-error`)}
+													/>
+													{#if subtype.id}
+														<p class="mt-1 font-mono text-[0.68rem] break-all text-subtle">
+															ID {subtype.id}
+														</p>
+													{/if}
+													{#if error}
+														<p id={`subtype-name-${index}-error`} class="mt-1 text-xs text-danger">
+															{error}
+														</p>
+													{/if}
+												</div>
+												<button
+													type="button"
+													class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+													aria-label={`Remove subtype ${index + 1}`}
+													disabled={saving}
+													onclick={() => removeSubtype(index)}
+												>
+													Remove
+												</button>
+											</li>
+										{/if}
+									{/each}
+								</ul>
+							{/if}
+						</div>
+						{#if archivedFormSubtypeCount > 0}
+							<div class="space-y-2">
+								<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+									Archived subtypes
+								</h3>
+								<p class="text-xs text-muted-foreground">
+									Archived subtypes stay reserved with their stable IDs and remain on existing
+									Cards. Reactivate one to add it back to the active subtype set.
+								</p>
+								<ul class="space-y-2">
+									{#each form.subtypes as subtype, index (subtype.id || `archived-${index}`)}
+										{#if subtype.status === 'archived'}
+											<li
+												class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-2"
 											>
-												Subtype {index + 1} name
-											</label>
-											<input
-												id={`subtype-name-${index}`}
-												type="text"
-												class="rs-control mt-1 w-full px-3 py-2 text-sm"
-												maxlength="120"
-												disabled={saving}
-												value={subtype.name}
-												oninput={(event) => (subtype.name = event.currentTarget.value)}
-												aria-invalid={error ? 'true' : undefined}
-												aria-describedby={describedBy(error && `subtype-name-${index}-error`)}
-											/>
-											{#if subtype.id}
-												<p class="mt-1 font-mono text-[0.68rem] break-all text-subtle">
-													ID {subtype.id}
-												</p>
-											{/if}
-											{#if error}
-												<p id={`subtype-name-${index}-error`} class="mt-1 text-xs text-danger">
-													{error}
-												</p>
-											{/if}
-										</div>
-										<button
-											type="button"
-											class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
-											aria-label={`Remove subtype ${index + 1}`}
-											disabled={saving}
-											onclick={() => removeSubtype(index)}
-										>
-											Remove
-										</button>
-									</li>
-								{/each}
-							</ul>
+												<div class="min-w-0">
+													<div class="flex flex-wrap items-center gap-2">
+														<span class="text-sm text-foreground">
+															{subtype.name || 'Unnamed subtype'}
+														</span>
+														<span
+															class="rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-muted-foreground"
+														>
+															Archived
+														</span>
+													</div>
+													{#if subtype.id}
+														<p class="mt-1 font-mono text-[0.68rem] break-all text-subtle">
+															ID {subtype.id}
+														</p>
+													{/if}
+												</div>
+												<button
+													type="button"
+													class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+													aria-label={`Reactivate subtype ${subtype.name}`}
+													disabled={saving}
+													onclick={() => reactivateSubtypeRow(index)}
+												>
+													Reactivate
+												</button>
+											</li>
+										{/if}
+									{/each}
+								</ul>
+							</div>
 						{/if}
 						<button
 							type="button"
 							class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
-							disabled={saving || form.subtypes.length >= 100}
+							disabled={saving || activeFormSubtypeCount >= 100}
 							onclick={addSubtype}
 						>
 							Add subtype
@@ -1213,16 +1531,23 @@
 					Active Card types
 				</h2>
 				<p class="mt-1 text-xs text-muted-foreground">
-					{types.length} active {types.length === 1 ? 'type' : 'types'}
+					{activeTypes.length} active {activeTypes.length === 1 ? 'type' : 'types'}
 				</p>
 			</div>
-			{#if types.length === 0}
+			{#if activeTypes.length === 0}
 				<div class="p-6">
-					<h3 class="text-base font-semibold text-foreground">No Card types yet</h3>
+					<h3 class="text-base font-semibold text-foreground">
+						{types.length > 0 ? 'No active Card types' : 'No Card types yet'}
+					</h3>
 					<p class="mt-1 max-w-xl text-sm leading-6 text-muted-foreground">
 						{#if canManage}
-							Create a Card type before creating Cards. Card types define which subtypes and typed
-							properties are available in this World.
+							{#if types.length > 0}
+								All Card types are archived. Reactivate one below, or create a new active Card type
+								before creating Cards.
+							{:else}
+								Create a Card type before creating Cards. Card types define which subtypes and typed
+								properties are available in this World.
+							{/if}
 						{:else}
 							This World does not have any active Card types yet. A World owner or administrator
 							must configure Card types before Cards can be created.
@@ -1231,7 +1556,13 @@
 				</div>
 			{:else}
 				<ul class="divide-y divide-border">
-					{#each types as type (type.id)}
+					{#each activeTypes as type (type.id)}
+						{@const activeSubtypes = type.subtypes.filter(
+							(subtype) => subtype.status !== 'archived'
+						)}
+						{@const archivedSubtypes = canManage
+							? type.subtypes.filter((subtype) => subtype.status === 'archived')
+							: []}
 						<li class="p-4">
 							<div class="flex flex-wrap items-start justify-between gap-4">
 								<div class="min-w-0 flex-1">
@@ -1240,20 +1571,60 @@
 										<span
 											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
 										>
-											{type.status === 'archived' ? 'Archived' : 'Active'}
+											Active
 										</span>
 										<span class="text-xs text-muted-foreground">Version {type.version}</span>
 									</div>
-									{#if type.subtypes.length > 0}
-										<div
-											class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
-										>
-											<span>Subtypes:</span>
-											{#each type.subtypes as subtype (subtype.id)}
-												<span class="rounded-full border border-border bg-surface px-2 py-0.5">
-													{subtype.name}
-												</span>
-											{/each}
+									{#if activeSubtypes.length > 0 || archivedSubtypes.length > 0}
+										<div class="mt-2 space-y-2 text-xs text-muted-foreground">
+											{#if activeSubtypes.length > 0}
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span>Active subtypes:</span>
+													{#each activeSubtypes as subtype (subtype.id)}
+														<span
+															class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5"
+														>
+															<span>{subtype.name}</span>
+															{#if canManage}
+																<button
+																	type="button"
+																	class="rounded px-1 text-[0.68rem] font-medium text-danger underline decoration-danger/50 underline-offset-2 hover:no-underline disabled:opacity-60"
+																	aria-label={`Archive subtype ${subtype.name}`}
+																	disabled={typeActionBusy}
+																	onclick={() => void openArchiveSubtype(type, subtype)}
+																>
+																	Archive
+																</button>
+															{/if}
+														</span>
+													{/each}
+												</div>
+											{/if}
+											{#if archivedSubtypes.length > 0}
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span>Archived subtypes:</span>
+													{#each archivedSubtypes as subtype (subtype.id)}
+														<span
+															class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5"
+														>
+															<span>{subtype.name} (archived)</span>
+															{#if canManage}
+																<button
+																	type="button"
+																	class="rounded px-1 text-[0.68rem] font-medium text-primary underline decoration-primary/50 underline-offset-2 hover:no-underline disabled:opacity-60"
+																	aria-label={`Reactivate subtype ${subtype.name}`}
+																	disabled={typeActionBusy}
+																	onclick={() => void reactivateSubtype(type, subtype)}
+																>
+																	{subtypeReactivatingId === subtype.id
+																		? 'Reactivating…'
+																		: 'Reactivate'}
+																</button>
+															{/if}
+														</span>
+													{/each}
+												</div>
+											{/if}
 										</div>
 									{:else}
 										<p class="mt-2 text-xs text-subtle">No subtypes defined.</p>
@@ -1289,7 +1660,7 @@
 											type="button"
 											class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
 											aria-label={`Edit ${type.name}`}
-											disabled={loadingForm || saving || archiving}
+											disabled={typeActionBusy}
 											onclick={() => void openEditForm(type)}
 										>
 											Edit
@@ -1298,7 +1669,7 @@
 											type="button"
 											class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/50 bg-danger/10 px-3.5 py-2 text-sm font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
 											aria-label={`Archive ${type.name}`}
-											disabled={loadingForm || saving || archiving}
+											disabled={typeActionBusy}
 											onclick={() => void openArchive(type)}
 										>
 											Archive
@@ -1311,13 +1682,110 @@
 				</ul>
 			{/if}
 		</section>
+
+		{#if canManage && archivedTypes.length > 0}
+			<section class="rs-panel overflow-hidden" aria-labelledby="archived-card-types-heading">
+				<div class="border-b border-border px-4 py-3">
+					<h2 id="archived-card-types-heading" class="text-base font-semibold text-foreground">
+						Archived Card types
+					</h2>
+					<p class="mt-1 text-xs text-muted-foreground">
+						{archivedTypes.length} archived {archivedTypes.length === 1 ? 'type' : 'types'}.
+						Archived definitions remain reserved and render on existing Cards.
+					</p>
+				</div>
+				<ul class="divide-y divide-border">
+					{#each archivedTypes as type (type.id)}
+						{@const activeSubtypes = type.subtypes.filter(
+							(subtype) => subtype.status !== 'archived'
+						)}
+						{@const archivedSubtypes = type.subtypes.filter(
+							(subtype) => subtype.status === 'archived'
+						)}
+						<li class="p-4">
+							<div class="flex flex-wrap items-start justify-between gap-4">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-base font-semibold text-foreground">{type.name}</h3>
+										<span
+											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+										>
+											Archived
+										</span>
+										<span class="text-xs text-muted-foreground">Version {type.version}</span>
+									</div>
+									{#if type.subtypes.length > 0}
+										<div class="mt-2 space-y-2 text-xs text-muted-foreground">
+											{#if activeSubtypes.length > 0}
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span>Subtypes still active when the type is reactivated:</span>
+													{#each activeSubtypes as subtype (subtype.id)}
+														<span class="rounded-full border border-border bg-surface px-2 py-0.5">
+															{subtype.name}
+														</span>
+													{/each}
+												</div>
+											{/if}
+											{#if archivedSubtypes.length > 0}
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span>Archived subtypes:</span>
+													{#each archivedSubtypes as subtype (subtype.id)}
+														<span
+															class="rounded-full border border-border bg-surface-2 px-2 py-0.5"
+														>
+															{subtype.name} (archived)
+														</span>
+													{/each}
+												</div>
+											{/if}
+										</div>
+									{:else}
+										<p class="mt-2 text-xs text-subtle">No subtypes defined.</p>
+									{/if}
+									{#if type.propertyDefinitions.length > 0}
+										<dl class="mt-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+											{#each type.propertyDefinitions as definition (definition.key)}
+												<div class="rounded-md border border-border bg-surface-2 px-3 py-2">
+													<dt class="font-medium text-foreground">
+														{definition.label}
+														<span class="font-mono text-[0.68rem] text-subtle">
+															({definition.key})
+														</span>
+													</dt>
+													<dd class="mt-1 text-muted-foreground">
+														{propertyKindLabel(definition.kind)}{definition.required
+															? ' · required'
+															: ' · optional'}
+													</dd>
+												</div>
+											{/each}
+										</dl>
+									{/if}
+								</div>
+								<div class="flex flex-wrap items-center gap-2">
+									<button
+										type="button"
+										class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60"
+										aria-label={`Reactivate ${type.name}`}
+										disabled={typeActionBusy}
+										onclick={() => void reactivateType(type)}
+									>
+										{reactivatingTypeId === type.id ? 'Reactivating…' : 'Reactivate type'}
+									</button>
+								</div>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
 	{/if}
 
 	<Modal
 		id="archive-card-type"
 		open={archiveOpen}
 		title="Archive Card type"
-		description="Archive an unused Card type. Existing Cards keep their stored values."
+		description="Archive a Card type without rewriting existing Cards."
 		onclose={closeArchiveDialog}
 	>
 		{#if archiveTarget}
@@ -1328,8 +1796,13 @@
 					it.
 				</p>
 				<p>
-					A Card type cannot be deleted while active Cards use it. If active Cards still reference
-					this type, archiving is rejected with a conflict and nothing changes.
+					Existing Cards that use this type stay readable and editable, keep their stored values,
+					and retain this archived type and subtype assignment. Archiving preserves the definition
+					and its stable IDs, so you can reactivate it later from Archived Card types.
+				</p>
+				<p>
+					New Cards cannot select this type or archive-only subtypes while it is archived. Editing
+					an existing Card may keep the archived classification while changing unrelated fields.
 				</p>
 				{#if archiveError}
 					<div
@@ -1378,6 +1851,78 @@
 					onclick={() => void confirmArchive()}
 				>
 					{archiving ? 'Archiving Card type…' : 'Archive Card type'}
+				</button>
+			{/if}
+		{/snippet}
+	</Modal>
+
+	<Modal
+		id="archive-card-subtype"
+		open={subtypeArchiveOpen}
+		title="Archive subtype"
+		description="Archive a subtype. Existing Cards keep their subtype and labels."
+		onclose={closeSubtypeArchiveDialog}
+	>
+		{#if subtypeArchiveTarget}
+			<div class="space-y-4 text-sm text-muted-foreground">
+				<p>
+					Archive
+					<strong class="text-foreground">{subtypeArchiveTarget.subtype.name}</strong> under
+					<strong class="text-foreground">{subtypeArchiveTarget.type.name}</strong> to prevent it from
+					being selected for new Cards.
+				</p>
+				<p>
+					Existing Cards that use this subtype keep their stored assignment and label. The subtype
+					ID is preserved, no Card data is rewritten, and an authorized manager can reactivate the
+					subtype by ID later.
+				</p>
+				{#if subtypeArchiveError}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2.5 text-sm text-danger"
+					>
+						<p>{subtypeArchiveError}</p>
+						{#if subtypeArchiveConflict}
+							<div class="mt-3 flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+									disabled={subtypeArchiving}
+									onclick={() => void reloadSubtypeArchiveTarget()}
+								>
+									Reload latest
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+									disabled={subtypeArchiving}
+									onclick={closeSubtypeArchiveDialog}
+								>
+									Keep subtype
+								</button>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+				disabled={subtypeArchiving}
+				onclick={closeSubtypeArchiveDialog}
+			>
+				Cancel
+			</button>
+			{#if !subtypeArchiveConflict}
+				<button
+					type="button"
+					class="text-danger-foreground inline-flex min-h-9 items-center justify-center rounded-md bg-danger px-3.5 py-2 text-sm font-medium hover:bg-danger/90 disabled:opacity-60"
+					disabled={subtypeArchiving}
+					onclick={() => void confirmArchiveSubtype()}
+				>
+					{subtypeArchiving ? 'Archiving subtype…' : 'Archive subtype'}
 				</button>
 			{/if}
 		{/snippet}

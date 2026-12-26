@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Rossete Cards API
   version: 1.0.0
-  description: World-scoped Card CRUD and Card type management contract for ROS-004.
+  description: World-scoped Card CRUD and Card type management contract for ROS-004 and ROS-005.
 servers:
   - url: /api/v1
 security:
@@ -146,9 +146,14 @@ paths:
       tags: [Card types]
       operationId: listCardTypes
       summary: List active Card types and property definitions
+      parameters:
+        - name: includeArchived
+          in: query
+          schema: { type: boolean, default: false }
+          description: When true and the caller can manage Card types, include archived types and archived subtypes.
       responses:
         '200':
-          description: Active types available to create or edit Cards
+          description: Active types with their active subtypes; managers may include archived definitions for administration
           content:
             application/json:
               schema:
@@ -160,6 +165,7 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CardType'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -183,9 +189,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CardType'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Unprocessable' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /worlds/{worldId}/card-types/{typeId}:
@@ -206,6 +214,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CardType'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -220,7 +229,7 @@ paths:
         content:
           application/merge-patch+json:
             schema:
-              $ref: '#/components/schemas/CardTypeRequest'
+              $ref: '#/components/schemas/CardTypeUpdateRequest'
       responses:
         '200':
           description: Updated Card type
@@ -231,6 +240,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CardType'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -242,16 +252,16 @@ paths:
     delete:
       tags: [Card types]
       operationId: archiveCardType
-      summary: Archive a Card type
+      summary: Archive a Card type without invalidating existing Cards
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       responses:
         '204':
-          description: Card type archived and unavailable for new Cards
+          description: Card type archived and unavailable for new Cards; existing Cards remain intact and repeated archive is idempotent
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
         '412': { $ref: '#/components/responses/PreconditionFailed' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -316,19 +326,33 @@ components:
     CardSubtype:
       type: object
       additionalProperties: false
-      required: [id, name]
+      required: [id, name, status]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, minLength: 1, maxLength: 120 }
+        status:
+          type: string
+          enum: [active, archived]
     CardSubtypeRequest:
       type: object
       additionalProperties: false
       required: [name]
+      description: >
+        When updating a type, subtypes is a complete desired active set.
+        Existing subtype IDs omitted from that set are archived; archived IDs
+        can be reactivated by including them again. New subtypes omit id.
       properties:
         id:
           type: string
           format: uuid
-          description: Existing subtype ID when retaining or renaming a subtype; omit for a new subtype.
+          description: Existing subtype ID when retaining, renaming, or reactivating a subtype; omit for a new subtype.
+        name: { type: string, minLength: 1, maxLength: 120 }
+    CardSubtypeCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      description: Initial subtype entry for Card type creation; IDs are assigned by the server.
+      properties:
         name: { type: string, minLength: 1, maxLength: 120 }
     CardType:
       type: object
@@ -353,9 +377,35 @@ components:
     CardTypeRequest:
       type: object
       additionalProperties: false
-      minProperties: 1
+      required: [name]
+      description: Create payload for an active Card type and its initial subtypes and property definitions.
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
+        subtypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardSubtypeCreateRequest'
+        propertyDefinitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardPropertyDefinition'
+    CardTypeUpdateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: >
+        Merge-patch for a Card type. Omitted fields remain unchanged. If subtypes
+        is present, it is the complete desired active subtype set. Existing active
+        subtypes omitted from it are archived; archived subtypes omitted from it
+        remain archived. Existing IDs can be renamed or reactivated by including
+        them again. Setting status to active reactivates an archived type without
+        changing its subtypes' persisted statuses.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        status:
+          type: string
+          enum: [active]
+          description: Set to active to reactivate an archived type; archiving uses DELETE.
         subtypes:
           type: array
           items:
@@ -522,6 +572,10 @@ components:
             properties:
               field: { type: string }
               message: { type: string }
+        retryAfterSeconds:
+          type: integer
+          minimum: 0
+          description: Seconds to wait before retrying a temporarily unavailable operation.
   responses:
     BadRequest:
       description: Invalid request syntax or parameters
@@ -544,7 +598,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Conflict:
-      description: Type definition or lifecycle change conflicts with existing data
+      description: Duplicate active name, property-schema incompatibility, or invalid lifecycle change
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

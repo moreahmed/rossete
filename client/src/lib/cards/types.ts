@@ -1,10 +1,11 @@
-import type {
-	CardPropertyDefinition,
-	CardSubtypeInput,
-	CardType,
-	CardTypeRequest,
-	FieldError,
-	PropertyKind
+import {
+	type CardPropertyDefinition,
+	type CardSubtypeInput,
+	type CardType,
+	type CardTypeRequest,
+	type CardTypeUpdateRequest,
+	type FieldError,
+	type PropertyKind
 } from '#lib/api/cards.ts';
 import { stableStringify } from '#lib/cards/util.ts';
 
@@ -21,9 +22,12 @@ export function propertyKindLabel(kind: string): string {
 	return PROPERTY_KINDS.find((entry) => entry.value === kind)?.label ?? kind;
 }
 
+export type SubtypeFormStatus = 'active' | 'archived';
+
 export interface SubtypeFormValue {
 	id: string;
 	name: string;
+	status: SubtypeFormStatus;
 }
 
 export interface PropertyDefinitionFormValue {
@@ -41,7 +45,18 @@ export interface CardTypeFormValues {
 }
 
 export function emptySubtypeFormValue(): SubtypeFormValue {
-	return { id: '', name: '' };
+	return { id: '', name: '', status: 'active' };
+}
+
+export function normalizeSubtypeFormStatus(value: unknown): SubtypeFormStatus {
+	return value === 'archived' ? 'archived' : 'active';
+}
+
+export function orderSubtypeRows(rows: SubtypeFormValue[]): SubtypeFormValue[] {
+	return [
+		...rows.filter((row) => row.status !== 'archived'),
+		...rows.filter((row) => row.status === 'archived')
+	];
 }
 
 export function emptyPropertyDefinitionFormValue(): PropertyDefinitionFormValue {
@@ -55,10 +70,13 @@ export function emptyCardTypeForm(): CardTypeFormValues {
 export function cardTypeToForm(type: CardType): CardTypeFormValues {
 	return {
 		name: type.name,
-		subtypes: (type.subtypes ?? []).map((subtype) => ({
-			id: subtype.id,
-			name: subtype.name
-		})),
+		subtypes: orderSubtypeRows(
+			(type.subtypes ?? []).map((subtype) => ({
+				id: subtype.id,
+				name: subtype.name,
+				status: normalizeSubtypeFormStatus(subtype.status)
+			}))
+		),
 		propertyDefinitions: (type.propertyDefinitions ?? []).map((definition) => ({
 			key: definition.key,
 			label: definition.label,
@@ -77,10 +95,13 @@ export function normalizeCardTypeForm(raw: unknown): CardTypeFormValues {
 	if (!raw || typeof raw !== 'object') return emptyCardTypeForm();
 	const record = raw as Partial<CardTypeFormValues>;
 	const subtypes = Array.isArray(record.subtypes)
-		? record.subtypes.map((subtype) => ({
-				id: typeof subtype?.id === 'string' ? subtype.id : '',
-				name: typeof subtype?.name === 'string' ? subtype.name : ''
-			}))
+		? orderSubtypeRows(
+				record.subtypes.map((subtype) => ({
+					id: typeof subtype?.id === 'string' ? subtype.id : '',
+					name: typeof subtype?.name === 'string' ? subtype.name : '',
+					status: normalizeSubtypeFormStatus(subtype?.status)
+				}))
+			)
 		: [];
 	const propertyDefinitions = Array.isArray(record.propertyDefinitions)
 		? record.propertyDefinitions.map((definition) => ({
@@ -129,11 +150,13 @@ export function validateCardTypeForm(values: CardTypeFormValues): Record<string,
 	if (!name) errors.name = 'Card type name is required.';
 	else if (name.length > 120) errors.name = 'Card type name must be 120 characters or fewer.';
 
-	if (values.subtypes.length > 100) {
-		errors.subtypes = 'A Card type may define at most 100 subtypes.';
+	const activeSubtypes = values.subtypes.filter((subtype) => subtype.status !== 'archived');
+	if (activeSubtypes.length > 100) {
+		errors.subtypes = 'A Card type may define at most 100 active subtypes.';
 	}
 	const subtypeNames = new Map<string, number>();
 	values.subtypes.forEach((subtype, index) => {
+		if (subtype.status === 'archived') return;
 		const subtypeName = subtype.name.trim();
 		const field = `subtype.${index}`;
 		if (!subtypeName) {
@@ -215,10 +238,12 @@ export function validateCardTypeForm(values: CardTypeFormValues): Record<string,
 }
 
 function normalizedRequestSubtypes(values: CardTypeFormValues): CardSubtypeInput[] {
-	return values.subtypes.map((subtype) => {
-		const id = subtype.id.trim();
-		return id ? { id, name: subtype.name.trim() } : { name: subtype.name.trim() };
-	});
+	return values.subtypes
+		.filter((subtype) => subtype.status !== 'archived')
+		.map((subtype) => {
+			const id = subtype.id.trim();
+			return id ? { id, name: subtype.name.trim() } : { name: subtype.name.trim() };
+		});
 }
 
 function normalizedRequestDefinitions(values: CardTypeFormValues): CardPropertyDefinition[] {
@@ -258,11 +283,16 @@ function currentDefinitionsForComparison(current: CardType): CardPropertyDefinit
 }
 
 function currentSubtypesForComparison(current: CardType): CardSubtypeInput[] {
-	return (current.subtypes ?? []).map((subtype) => ({ id: subtype.id, name: subtype.name }));
+	return (current.subtypes ?? [])
+		.filter((subtype) => normalizeSubtypeFormStatus(subtype.status) === 'active')
+		.map((subtype) => ({ id: subtype.id, name: subtype.name }));
 }
 
-export function buildCardTypePatch(values: CardTypeFormValues, current: CardType): CardTypeRequest {
-	const patch: CardTypeRequest = {};
+export function buildCardTypePatch(
+	values: CardTypeFormValues,
+	current: CardType
+): CardTypeUpdateRequest {
+	const patch: CardTypeUpdateRequest = {};
 
 	const name = values.name.trim();
 	if (name !== current.name) patch.name = name;

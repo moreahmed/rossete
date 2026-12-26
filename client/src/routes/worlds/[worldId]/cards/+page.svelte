@@ -7,6 +7,7 @@
 	import type { PageProps } from './$types';
 	import {
 		CardApiError,
+		getCardType,
 		listCardTypes,
 		listCards,
 		type Card,
@@ -22,6 +23,7 @@
 	let worldId = $derived(page.params.worldId ?? '');
 	let world = $state<World | null>(null);
 	let cardTypes = $state<CardType[]>([]);
+	let activeCardTypes = $derived(cardTypes.filter((type) => type.status !== 'archived'));
 	let cards = $state<Card[]>([]);
 	let nextCursor = $state<string | null>(null);
 	let currentCursor = $state<string | null>(null);
@@ -79,12 +81,47 @@
 	function subtypeName(typeId: string, subtypeId: string | null | undefined): string | null {
 		if (!subtypeId) return null;
 		const type = cardTypes.find((entry) => entry.id === typeId);
-		return type?.subtypes.find((subtype) => subtype.id === subtypeId)?.name ?? null;
+		const subtype = type?.subtypes.find((entry) => entry.id === subtypeId);
+		if (!subtype) return null;
+		return subtype.status === 'archived' ? `${subtype.name} (archived)` : subtype.name;
+	}
+
+	async function ensureReferencedCardTypes(seq: number, items: Card[]) {
+		const needed: string[] = [];
+		for (const card of items) {
+			const listed = cardTypes.find((entry) => entry.id === card.typeId);
+			if (
+				!listed ||
+				(Boolean(card.subtypeId) &&
+					!listed.subtypes.some((subtype) => subtype.id === card.subtypeId))
+			) {
+				if (!needed.includes(card.typeId)) needed.push(card.typeId);
+			}
+		}
+		await Promise.all(
+			needed.map(async (typeId) => {
+				try {
+					const result = await getCardType(worldId, typeId);
+					if (seq !== requestSeq) return;
+					cardTypes = [
+						...cardTypes.filter((entry) => entry.id !== result.cardType.id),
+						result.cardType
+					];
+					capabilities = mergeCapabilities(capabilities, result.capabilities);
+				} catch {
+					// Archived definition details may be unavailable; keep list labels safe.
+				}
+			})
+		);
 	}
 
 	function syncUrl() {
 		if (typeof window === 'undefined') return;
-		const params = new SvelteURLSearchParams();
+		const params = new SvelteURLSearchParams(page.url.searchParams.toString());
+		params.delete('query');
+		params.delete('typeId');
+		params.delete('parentDocumentId');
+		params.delete('cursor');
 		if (filterQuery.trim()) params.set('query', filterQuery.trim());
 		if (filterTypeId) params.set('typeId', filterTypeId);
 		if (filterParent.trim()) params.set('parentDocumentId', filterParent.trim());
@@ -112,6 +149,7 @@
 			capabilities = mergeCapabilities(capabilities, result.capabilities);
 			loadedOnce = true;
 			syncUrl();
+			await ensureReferencedCardTypes(seq, cards);
 			return true;
 		} catch (error) {
 			if (seq !== requestSeq) return false;
@@ -381,7 +419,7 @@
 					onchange={(event) => (filterTypeId = event.currentTarget.value)}
 				>
 					<option value="">All Card types</option>
-					{#each cardTypes as type (type.id)}
+					{#each activeCardTypes as type (type.id)}
 						<option value={type.id}>{type.name}</option>
 					{/each}
 				</select>

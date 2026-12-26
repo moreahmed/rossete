@@ -9,6 +9,7 @@
 		deleteCard,
 		etagForCard,
 		getCard,
+		getCardType,
 		listCardTypes,
 		type Card,
 		type CardCapabilities,
@@ -67,11 +68,12 @@
 	let deleteConflict = $state(false);
 
 	let type = $derived(card ? (cardTypes.find((entry) => entry.id === card?.typeId) ?? null) : null);
-	let subtypeName = $derived(
-		card?.subtypeId
-			? (type?.subtypes.find((entry) => entry.id === card?.subtypeId)?.name ?? null)
-			: null
+	let subtype = $derived(
+		card?.subtypeId ? (type?.subtypes.find((entry) => entry.id === card?.subtypeId) ?? null) : null
 	);
+	let subtypeName = $derived(subtype?.name ?? null);
+	let typeArchived = $derived(type?.status === 'archived');
+	let subtypeArchived = $derived(subtype?.status === 'archived');
 	let cover = $derived(card ? normalizeCover(card.coverImage) : null);
 	let baseEtag = $derived(card ? etagForCard(card, etag) : '');
 	let canUpdate = $derived(
@@ -120,6 +122,25 @@
 			canDelete: next.canDelete ?? current.canDelete,
 			canManageTypes: next.canManageTypes ?? current.canManageTypes
 		};
+	}
+
+	async function ensureCardTypeDefinition(id: string, targetCard: Card, seq: number) {
+		const listed = cardTypes.find((entry) => entry.id === targetCard.typeId);
+		const missingSubtype =
+			Boolean(targetCard.subtypeId) &&
+			!listed?.subtypes.some((subtype) => subtype.id === targetCard.subtypeId);
+		if (listed && !missingSubtype) return;
+		try {
+			const result = await getCardType(id, targetCard.typeId);
+			if (seq !== requestSeq) return;
+			cardTypes = [
+				...cardTypes.filter((entry) => entry.id !== result.cardType.id),
+				result.cardType
+			];
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+		} catch {
+			// Keep the Card readable even when a historical definition is unavailable.
+		}
 	}
 
 	async function loadReferences(targetCard: Card, seq: number) {
@@ -191,6 +212,8 @@
 			cardTypes = typesResult.items;
 			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
 			world = worldResult ? worldResult.world : null;
+			await ensureCardTypeDefinition(id, card, seq);
+			if (seq !== requestSeq) return;
 			if (card.status === 'deleted') {
 				await loadReferences(card, seq);
 				return;
@@ -396,13 +419,13 @@
 					<span
 						class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
 					>
-						{type?.name ?? 'Card type unavailable'}
+						{type?.name ?? 'Card type unavailable'}{typeArchived ? ' (archived)' : ''}
 					</span>
 					{#if subtypeName}
 						<span
 							class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
 						>
-							{subtypeName}
+							{subtypeName}{subtypeArchived ? ' (archived)' : ''}
 						</span>
 					{/if}
 					<span
@@ -481,12 +504,14 @@
 						<div>
 							<dt class="text-xs text-muted-foreground">Card type</dt>
 							<dd class="mt-1 text-foreground">
-								{type?.name ?? 'Linked Card type is unavailable or archived'}
+								{type?.name ?? 'Linked Card type is unavailable'}{typeArchived ? ' (archived)' : ''}
 							</dd>
 						</div>
 						<div>
 							<dt class="text-xs text-muted-foreground">Subtype</dt>
-							<dd class="mt-1 text-foreground">{subtypeName ?? '—'}</dd>
+							<dd class="mt-1 text-foreground">
+								{subtypeName ? `${subtypeName}${subtypeArchived ? ' (archived)' : ''}` : '—'}
+							</dd>
 						</div>
 						<div>
 							<dt class="text-xs text-muted-foreground">Parent document</dt>

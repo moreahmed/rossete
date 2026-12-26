@@ -196,7 +196,8 @@ export function cleanAliases(values: CardFormValues): string[] {
 export function validateCardForm(
 	values: CardFormValues,
 	cardType: CardType | null,
-	mode: 'create' | 'edit'
+	mode: 'create' | 'edit',
+	originalCard?: Card | null
 ): Record<string, string> {
 	const errors: Record<string, string> = {};
 
@@ -205,13 +206,40 @@ export function validateCardForm(
 	else if (name.length > 200) errors.name = 'Card name must be 200 characters or fewer.';
 
 	const typeId = values.typeId.trim();
+	const retainedType = mode === 'edit' && Boolean(originalCard) && originalCard?.typeId === typeId;
 	if (!typeId) errors.typeId = 'Choose a Card type.';
-	else if (!cardType) errors.typeId = 'Choose an active Card type.';
+	else if (!cardType) {
+		errors.typeId = retainedType
+			? 'The retained Card type definition is unavailable.'
+			: 'Choose an active Card type.';
+	} else if (cardType.status === 'archived' && !retainedType) {
+		errors.typeId = 'Choose an active Card type.';
+	}
 
 	const subtypeId = values.subtypeId.trim();
 	if (subtypeId) {
-		if (!cardType || !cardType.subtypes.some((subtype) => subtype.id === subtypeId)) {
+		if (!cardType) {
 			errors.subtypeId = 'Choose a subtype belonging to the selected Card type.';
+		} else {
+			const subtype = cardType.subtypes.find((entry) => entry.id === subtypeId) ?? null;
+			const retainedSubtype =
+				mode === 'edit' &&
+				Boolean(originalCard) &&
+				originalCard?.typeId === typeId &&
+				(originalCard?.subtypeId ?? '') === subtypeId;
+			if (!subtype) {
+				errors.subtypeId = 'Choose a subtype belonging to the selected Card type.';
+			} else if (
+				!retainedSubtype &&
+				(cardType.status === 'archived' || subtype.status === 'archived')
+			) {
+				errors.subtypeId = 'Subtype must be an active subtype of the selected Card type.';
+			}
+		}
+	} else if (mode === 'edit' && originalCard?.subtypeId) {
+		const sameType = typeId === originalCard.typeId;
+		if (sameType && cardType && cardType.status === 'archived') {
+			errors.subtypeId = 'Card type must be active to change the subtype.';
 		}
 	}
 

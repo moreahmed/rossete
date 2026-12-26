@@ -53,6 +53,10 @@ func conflict(code, message string) *ServiceError {
 	return &ServiceError{Status: http.StatusConflict, Code: code, Message: message}
 }
 
+func conflictWithFields(code, message string, fields []FieldError) *ServiceError {
+	return &ServiceError{Status: http.StatusConflict, Code: code, Message: message, FieldErrors: fields}
+}
+
 func unavailable(message string) *ServiceError {
 	retryAfter := 5
 	return &ServiceError{

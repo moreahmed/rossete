@@ -1,5 +1,6 @@
 export type CardStatus = 'active' | 'deleted';
 export type CardTypeStatus = 'active' | 'archived';
+export type CardSubtypeStatus = 'active' | 'archived';
 export type PropertyKind = 'text' | 'number' | 'dateTime' | 'boolean' | 'option' | 'cardReference';
 
 export interface FieldError {
@@ -25,6 +26,7 @@ export interface CardPropertyDefinition {
 export interface CardSubtype {
 	id: string;
 	name: string;
+	status: CardSubtypeStatus;
 }
 
 export interface CardSubtypeInput {
@@ -46,6 +48,14 @@ export interface CardTypeRequest {
 	name?: string;
 	subtypes?: CardSubtypeInput[];
 	propertyDefinitions?: CardPropertyDefinition[];
+}
+
+export interface CardTypeUpdateRequest extends CardTypeRequest {
+	status?: 'active';
+}
+
+export interface ListCardTypesParams {
+	includeArchived?: boolean;
 }
 
 export interface CardReference {
@@ -423,9 +433,15 @@ export async function deleteCard(worldId: string, cardId: string, etag: string):
 
 export async function listCardTypes(
 	worldId: string,
+	params: ListCardTypesParams = {},
 	signal?: AbortSignal
 ): Promise<CardTypeListResult> {
-	const result = await request<{ items: CardType[] }>(cardTypesPath(worldId), { signal });
+	const search = new URLSearchParams();
+	if (params.includeArchived) search.set('includeArchived', 'true');
+	const suffix = search.toString() ? `?${search.toString()}` : '';
+	const result = await request<{ items: CardType[] }>(`${cardTypesPath(worldId)}${suffix}`, {
+		signal
+	});
 	return {
 		items: Array.isArray(result.data.items) ? result.data.items : [],
 		capabilities: readCardCapabilities(result.headers)
@@ -466,7 +482,7 @@ export async function createCardType(
 export async function updateCardType(
 	worldId: string,
 	typeId: string,
-	input: CardTypeRequest,
+	input: CardTypeUpdateRequest,
 	etag: string
 ): Promise<CardTypeResult> {
 	const headers: Record<string, string> = {
@@ -499,6 +515,30 @@ export async function archiveCardType(
 		method: 'DELETE',
 		headers
 	});
+}
+
+export async function reactivateCardType(
+	worldId: string,
+	typeId: string,
+	etag: string
+): Promise<CardTypeResult> {
+	const headers: Record<string, string> = {
+		'content-type': 'application/merge-patch+json'
+	};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<CardType>(
+		`${cardTypesPath(worldId)}/${encodeURIComponent(typeId)}`,
+		{
+			method: 'PATCH',
+			headers,
+			body: JSON.stringify({ status: 'active' })
+		}
+	);
+	return {
+		cardType: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
 }
 
 export { emptyCapabilities };

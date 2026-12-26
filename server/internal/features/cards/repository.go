@@ -238,6 +238,7 @@ func (r *MemoryRepository) CreateCardType(_ context.Context, cardType CardType, 
 	}
 	for _, existing := range r.cardTypes {
 		if normalizeID(existing.WorldID) == normalizeID(cardType.WorldID) &&
+			normalizeID(string(existing.Status)) == normalizeID(string(CardTypeStatusActive)) &&
 			strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(cardType.Name)) {
 			return ErrCardTypeNameExists
 		}
@@ -293,13 +294,16 @@ func (r *MemoryRepository) UpdateCardType(_ context.Context, cardType CardType, 
 	if current.Version != expectedVersion {
 		return ErrCardTypeVersionConflict
 	}
-	for otherID, existing := range r.cardTypes {
-		if otherID == id {
-			continue
-		}
-		if normalizeID(existing.WorldID) == normalizeID(cardType.WorldID) &&
-			strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(cardType.Name)) {
-			return ErrCardTypeNameExists
+	if normalizeID(string(cardType.Status)) == normalizeID(string(CardTypeStatusActive)) {
+		for otherID, existing := range r.cardTypes {
+			if otherID == id {
+				continue
+			}
+			if normalizeID(existing.WorldID) == normalizeID(cardType.WorldID) &&
+				normalizeID(string(existing.Status)) == normalizeID(string(CardTypeStatusActive)) &&
+				strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(cardType.Name)) {
+				return ErrCardTypeNameExists
+			}
 		}
 	}
 	stored := cloneCardType(cardType)

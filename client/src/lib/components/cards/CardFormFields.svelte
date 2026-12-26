@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { CardType, ContentBlock } from '#lib/api/cards.ts';
+	import type { Card, CardType, ContentBlock } from '#lib/api/cards.ts';
 	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
 	import {
 		normalizeCoverRotation,
@@ -17,6 +17,7 @@
 		mode: 'create' | 'edit';
 		disabled?: boolean;
 		worldId?: string;
+		originalCard?: Card | null;
 	}
 
 	let {
@@ -25,13 +26,45 @@
 		cardTypes,
 		mode,
 		disabled = false,
-		worldId = ''
+		worldId = '',
+		originalCard = null
 	}: Props = $props();
 
 	const rotations: CoverRotation[] = [0, 90, 180, 270];
 
 	let selectedType = $derived(cardTypes.find((type) => type.id === values.typeId) ?? null);
+	let typeChoices = $derived.by(() => {
+		const active = cardTypes.filter((type) => type.status !== 'archived');
+		const currentArchived = cardTypes.find(
+			(type) => type.id === values.typeId && type.status === 'archived'
+		);
+		if (currentArchived && !active.some((type) => type.id === currentArchived.id)) {
+			return [...active, currentArchived];
+		}
+		return active;
+	});
 	let subtypes = $derived(selectedType?.subtypes ?? []);
+	let subtypeChoices = $derived.by(() => {
+		if (!selectedType) return [];
+		if (selectedType.status === 'archived') {
+			return selectedType.subtypes.filter((subtype) => subtype.id === values.subtypeId);
+		}
+		const active = selectedType.subtypes.filter((subtype) => subtype.status !== 'archived');
+		const currentArchived = selectedType.subtypes.find(
+			(subtype) => subtype.id === values.subtypeId && subtype.status === 'archived'
+		);
+		if (currentArchived && !active.some((subtype) => subtype.id === currentArchived.id)) {
+			return [...active, currentArchived];
+		}
+		return active;
+	});
+	let subtypeLocked = $derived(mode === 'edit' && selectedType?.status === 'archived');
+	let currentSubtypeArchived = $derived(
+		Boolean(
+			values.subtypeId &&
+			subtypes.some((subtype) => subtype.id === values.subtypeId && subtype.status === 'archived')
+		)
+	);
 	let definitions = $derived(selectedType?.propertyDefinitions ?? []);
 
 	let blockEditorOpen = $state(false);
@@ -57,10 +90,18 @@
 	function handleTypeChange(event: Event) {
 		const nextTypeId = (event.currentTarget as HTMLSelectElement).value;
 		values.typeId = nextTypeId;
+		if (!values.subtypeId) return;
 		const nextType = cardTypes.find((type) => type.id === nextTypeId) ?? null;
+		const retainedSubtype =
+			mode === 'edit' &&
+			Boolean(originalCard) &&
+			nextTypeId === originalCard?.typeId &&
+			values.subtypeId === (originalCard?.subtypeId ?? '');
+		const nextSubtype =
+			nextType?.subtypes.find((subtype) => subtype.id === values.subtypeId) ?? null;
 		if (
-			values.subtypeId &&
-			!(nextType?.subtypes ?? []).some((subtype) => subtype.id === values.subtypeId)
+			!retainedSubtype &&
+			(!nextSubtype || nextType?.status === 'archived' || nextSubtype.status === 'archived')
 		) {
 			values.subtypeId = '';
 		}
@@ -208,12 +249,18 @@
 					aria-describedby={describedBy(errors.typeId && 'card-type-error')}
 				>
 					<option value="">Select a Card type</option>
-					{#each cardTypes as type (type.id)}
-						<option value={type.id}>
+					{#each typeChoices as type (type.id)}
+						<option value={type.id} disabled={type.status === 'archived'}>
 							{type.name}{type.status === 'archived' ? ' (archived)' : ''}
 						</option>
 					{/each}
 				</select>
+				{#if selectedType?.status === 'archived'}
+					<p id="card-type-archived-hint" class="mt-1 text-xs text-muted-foreground">
+						This archived type is retained for the Card. Choose an active type to change its
+						classification.
+					</p>
+				{/if}
 				{#if errors.typeId}
 					<p id="card-type-error" class="mt-1 text-xs text-danger">{errors.typeId}</p>
 				{/if}
@@ -226,17 +273,32 @@
 				<select
 					id="card-subtype"
 					class="rs-control mt-1 w-full px-3 py-2 text-sm"
-					disabled={disabled || subtypes.length === 0}
+					disabled={disabled || subtypeLocked || subtypeChoices.length === 0}
 					value={values.subtypeId}
 					onchange={(event) => (values.subtypeId = event.currentTarget.value)}
 					aria-invalid={errors.subtypeId ? 'true' : undefined}
-					aria-describedby={describedBy(errors.subtypeId && 'card-subtype-error')}
+					aria-describedby={describedBy(
+						subtypeLocked && 'card-subtype-locked-hint',
+						!subtypeLocked && currentSubtypeArchived && 'card-subtype-archived-hint',
+						errors.subtypeId && 'card-subtype-error'
+					)}
 				>
 					<option value="">No subtype</option>
-					{#each subtypes as subtype (subtype.id)}
-						<option value={subtype.id}>{subtype.name}</option>
+					{#each subtypeChoices as subtype (subtype.id)}
+						<option value={subtype.id} disabled={subtype.status === 'archived'}>
+							{subtype.name}{subtype.status === 'archived' ? ' (archived)' : ''}
+						</option>
 					{/each}
 				</select>
+				{#if subtypeLocked}
+					<p id="card-subtype-locked-hint" class="mt-1 text-xs text-muted-foreground">
+						The subtype cannot change while this Card retains an archived type.
+					</p>
+				{:else if currentSubtypeArchived}
+					<p id="card-subtype-archived-hint" class="mt-1 text-xs text-muted-foreground">
+						This archived subtype is retained unless you choose an active subtype.
+					</p>
+				{/if}
 				{#if errors.subtypeId}
 					<p id="card-subtype-error" class="mt-1 text-xs text-danger">{errors.subtypeId}</p>
 				{/if}

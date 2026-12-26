@@ -170,6 +170,7 @@ migrations/0003_allow_account_activation.sql account activation audit action
 migrations/0004_create_worlds.sql   World metadata, membership FK, and world audit actions
 migrations/0005_world_preferences.sql World preference JSONB, validation constraints, and preference audit actions
 migrations/0006_create_cards.sql    Card, Card-type, create-idempotency, and Card audit schema
+migrations/0007_card_type_active_name_uniqueness.sql active-only Card type name uniqueness
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account

@@ -130,7 +130,7 @@ function worldPage(items: World[]): WorldPage {
 }
 
 function makeSubtypes(): CardSubtype[] {
-	return [{ id: '22222222-2222-4222-8222-222222222222', name: 'Hero' }];
+	return [{ id: '22222222-2222-4222-8222-222222222222', name: 'Hero', status: 'active' }];
 }
 
 function makePropertyDefinitions(): CardPropertyDefinition[] {
@@ -894,7 +894,7 @@ test('edit sends merge patch with ETag, preserves and restores draft across erro
 	});
 });
 
-test('Card type management validates, preserves drafts, edits subtype IDs, archives with conflict handling, and refreshes', async ({
+test('Card type management validates, preserves drafts, edits subtype IDs, archives, and reactivates types and subtypes', async ({
 	page,
 	context
 }) => {
@@ -912,6 +912,10 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 	const patchBodies: unknown[] = [];
 	const patchEtags: string[] = [];
 	const deleteEtags: string[] = [];
+
+	function currentType(): CardType {
+		return types.find((entry) => entry.id === typeId) ?? types[0];
+	}
 
 	await page.route(
 		(url) => isWorldsApi(url),
@@ -959,7 +963,7 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 					id: typeId,
 					worldId,
 					name: typeof body.name === 'string' ? body.name : '',
-					subtypes: [{ id: subtypeId, name: 'Guild' }],
+					subtypes: [{ id: subtypeId, name: 'Guild', status: 'active' }],
 					propertyDefinitions: [
 						{
 							key: 'tier',
@@ -1002,21 +1006,41 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 						message: 'The Card type was modified by another request. Reload and try again.'
 					});
 				}
+				const current = currentType();
 				const body = patchBodies.at(-1) as Record<string, unknown>;
+				let nextSubtypes = current.subtypes;
+				if (Array.isArray(body.subtypes)) {
+					const requested = body.subtypes as Array<{ id?: string; name: string }>;
+					const byId = new Map(current.subtypes.map((entry) => [entry.id, entry]));
+					const listedIds = new Set(requested.map((entry) => entry.id).filter(Boolean));
+					nextSubtypes = [
+						...requested.map((entry) => {
+							const existing = entry.id ? byId.get(entry.id) : undefined;
+							if (existing) return { ...existing, name: entry.name, status: 'active' as const };
+							return {
+								id: subtypeId,
+								name: entry.name,
+								status: 'active' as const
+							};
+						}),
+						...current.subtypes
+							.filter((entry) => !listedIds.has(entry.id))
+							.map((entry) => ({ ...entry, status: 'archived' as const }))
+					];
+				}
 				const updated: CardType = {
-					...types[0],
-					name: typeof body.name === 'string' ? body.name : types[0].name,
-					subtypes: Array.isArray(body.subtypes)
-						? (body.subtypes as CardType['subtypes'])
-						: types[0].subtypes,
+					...current,
+					name: typeof body.name === 'string' ? body.name : current.name,
+					status: body.status === 'active' ? 'active' : current.status,
+					subtypes: nextSubtypes,
 					propertyDefinitions: Array.isArray(body.propertyDefinitions)
 						? (body.propertyDefinitions as CardPropertyDefinition[])
-						: types[0].propertyDefinitions,
-					version: 2
+						: current.propertyDefinitions,
+					version: current.version + 1
 				};
 				types = [updated];
 				return fulfillJson(route, 200, updated, {
-					etag: '"2"',
+					etag: `"${updated.version}"`,
 					'x-rossete-can-manage-card-types': 'true'
 				});
 			}
@@ -1026,13 +1050,13 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 			) {
 				deleteAttempts += 1;
 				deleteEtags.push(request.headers()['if-match'] ?? '');
-				if (deleteAttempts === 1) {
-					return fulfillJson(route, 409, {
-						code: 'type_in_use',
-						message: 'Card type is used by active Cards and cannot be archived.'
-					});
-				}
-				types = [];
+				const current = currentType();
+				const archived: CardType = {
+					...current,
+					status: 'archived',
+					version: current.version + 1
+				};
+				types = [archived];
 				return route.fulfill({ status: 204 });
 			}
 			return route.continue();
@@ -1148,29 +1172,182 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 		kind: 'text'
 	});
 
+	// Archiving succeeds even when existing Cards reference the type.
 	await page.getByRole('button', { name: 'Archive Faction Updated' }).click();
 	const archiveDialog = page.getByRole('dialog', { name: 'Archive Card type' });
 	await expect(archiveDialog).toBeVisible();
-	await expect(archiveDialog).toContainText('Archiving does not delete the type');
-	await expect(archiveDialog).toContainText('cannot be deleted while active Cards use it');
-	await archiveDialog.getByRole('button', { name: 'Archive Card type' }).click();
-	await expect(archiveDialog.getByRole('alert')).toContainText(
-		'Card type is used by active Cards and cannot be archived.'
-	);
-	await expect(page.getByRole('heading', { name: 'Faction Updated', level: 3 })).toBeVisible();
-	expect(deleteAttempts).toBe(1);
-	expect(deleteEtags[0]).toBe('"2"');
-
-	await archiveDialog.getByRole('button', { name: 'Reload latest' }).click();
-	await expect(archiveDialog.getByRole('button', { name: 'Archive Card type' })).toBeVisible();
+	await expect(archiveDialog).toContainText('Existing Cards that use this type stay readable');
+	await expect(archiveDialog).toContainText('reactivate it later from Archived Card types');
 	await archiveDialog.getByRole('button', { name: 'Archive Card type' }).click();
 	await expect(archiveDialog).toBeHidden();
 	await expect(
 		page.getByRole('status').filter({ hasText: 'Card type "Faction Updated" archived.' })
 	).toBeVisible();
-	await expect(page.getByRole('heading', { name: 'No Card types yet' })).toBeVisible();
-	expect(deleteAttempts).toBe(2);
-	expect(deleteEtags[1]).toBe('"2"');
+	expect(deleteAttempts).toBe(1);
+	expect(deleteEtags[0]).toBe('"2"');
+	await expect(page.getByRole('heading', { name: 'No active Card types' })).toBeVisible();
+	await expect(
+		page.getByRole('region', { name: 'Archived Card types' }).getByRole('heading', {
+			name: 'Faction Updated',
+			level: 3
+		})
+	).toBeVisible();
+
+	// Reactivating the type preserves subtype state.
+	await page.getByRole('button', { name: 'Reactivate Faction Updated' }).click();
+	await expect(
+		page.getByRole('status').filter({ hasText: 'Card type "Faction Updated" reactivated.' })
+	).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Faction Updated', level: 3 })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Archived Card types' })).toHaveCount(0);
+	expect(patchBodies[2]).toEqual({ status: 'active' });
+	expect(patchEtags[2]).toBe('"3"');
+
+	// Archiving a subtype requires confirmation and retains its ID for reactivation.
+	await page.getByRole('button', { name: 'Archive subtype Guild Updated' }).click();
+	const subtypeDialog = page.getByRole('dialog', { name: 'Archive subtype' });
+	await expect(subtypeDialog).toBeVisible();
+	await expect(subtypeDialog).toContainText('Existing Cards that use this subtype');
+	await expect(subtypeDialog).toContainText('reactivate the subtype by ID');
+	await subtypeDialog.getByRole('button', { name: 'Archive subtype' }).click();
+	await expect(subtypeDialog).toBeHidden();
+	await expect(
+		page.getByRole('status').filter({ hasText: 'Subtype "Guild Updated" archived.' })
+	).toBeVisible();
+	expect(patchBodies[3]).toEqual({ subtypes: [] });
+	await expect(page.getByText('Guild Updated (archived)')).toBeVisible();
+
+	await page.getByRole('button', { name: 'Reactivate subtype Guild Updated' }).click();
+	await expect(
+		page.getByRole('status').filter({
+			hasText: 'Subtype "Guild Updated" reactivated and is available'
+		})
+	).toBeVisible();
+	expect(patchBodies[4]).toEqual({ subtypes: [{ id: subtypeId, name: 'Guild Updated' }] });
+	await expect(page.getByRole('button', { name: 'Archive subtype Guild Updated' })).toBeVisible();
+});
+
+test('archived Card types and subtypes stay renderable and retain their classification on unrelated edits', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000007';
+	const world = makeWorld({ id: worldId, name: 'Archived Card World' });
+	const archivedSubtypeId = '2aaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+	const activeSubtypeId = '2bbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+	const type = makeCardType(worldId, {
+		name: 'Character',
+		status: 'archived',
+		subtypes: [
+			{ id: archivedSubtypeId, name: 'Legend', status: 'archived' },
+			{ id: activeSubtypeId, name: 'Mentor', status: 'active' }
+		],
+		propertyDefinitions: [{ key: 'bio', label: 'Bio', kind: 'text', required: false }],
+		version: 3
+	});
+	const cardId = '4bbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+	const baseCard = makeCard(worldId, {
+		id: cardId,
+		name: 'Archived Hero',
+		aliases: [],
+		typeId: type.id,
+		subtypeId: archivedSubtypeId,
+		properties: { bio: 'Old bio' },
+		version: 2
+	});
+	let currentCard = baseCard;
+	let typeFetches = 0;
+	let patchAttempts = 0;
+	const patchBodies: unknown[] = [];
+	const patchEtags: string[] = [];
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				// Default list contains only active definitions; the archived type is fetched by ID.
+				return fulfillJson(route, 200, { items: [] });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-types/${type.id}`
+			) {
+				typeFetches += 1;
+				return fulfillJson(route, 200, type, { etag: '"3"' });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				return fulfillJson(route, 200, cardPage([currentCard]));
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				return fulfillJson(route, 200, currentCard, {
+					etag: `"${currentCard.version}"`,
+					'x-rossete-can-update-cards': 'true'
+				});
+			}
+			if (
+				request.method() === 'PATCH' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				patchAttempts += 1;
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				currentCard = {
+					...currentCard,
+					name: typeof body.name === 'string' ? body.name : currentCard.name,
+					version: currentCard.version + 1
+				};
+				return fulfillJson(route, 200, currentCard, { etag: `"${currentCard.version}"` });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards`);
+	await expect(page.getByRole('link', { name: 'Archived Hero' })).toBeVisible();
+	await expect(page.getByText('Character (archived)', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText('Legend (archived)', { exact: true }).first()).toBeVisible();
+	await expect(page.getByLabel('Card type filter').locator('option')).toHaveCount(1);
+	expect(typeFetches).toBeGreaterThan(0);
+
+	await page.goto(`/worlds/${worldId}/cards/${cardId}`);
+	await expect(page.getByRole('heading', { name: 'Archived Hero', level: 1 })).toBeVisible();
+	await expect(page.getByText('Character (archived)', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText('Legend (archived)', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText('Old bio')).toBeVisible();
+
+	await page.goto(`/worlds/${worldId}/cards/${cardId}/edit`);
+	await expect(page.getByRole('heading', { name: 'Edit Archived Hero', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-type')).toHaveValue(type.id);
+	await expect(page.locator('#card-type option:checked')).toHaveText('Character (archived)');
+	await expect(page.locator('#card-type option:checked')).toBeDisabled();
+	await expect(page.locator('#card-subtype')).toBeDisabled();
+	await expect(page.locator('#card-subtype option:checked')).toHaveText('Legend (archived)');
+	await expect(
+		page.getByText('The subtype cannot change while this Card retains an archived type.')
+	).toBeVisible();
+
+	await page.locator('#card-name').fill('Renamed Archived Hero');
+	await page.locator('#card-property-0').fill('Updated bio');
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=updated$`));
+	await expect(
+		page.getByRole('heading', { name: 'Renamed Archived Hero', level: 1 })
+	).toBeVisible();
+	await expect(page.getByText('Character (archived)', { exact: true }).first()).toBeVisible();
+	expect(patchAttempts).toBe(1);
+	expect(patchEtags[0]).toBe('"2"');
+	expect(patchBodies[0]).toEqual({
+		name: 'Renamed Archived Hero',
+		properties: { bio: 'Updated bio' }
+	});
 });
 
 test('permissions hide mutation controls, detail 404 is safe, and capability fallbacks are explicit', async ({
@@ -1265,7 +1442,7 @@ test('permissions hide mutation controls, detail 404 is safe, and capability fal
 	await expect(page.getByRole('button', { name: 'Archive Character' })).toHaveCount(0);
 	await expect(
 		page.getByText(
-			'You can view active Card types, but only World owners or administrators with Card-type management permission can create, edit, or archive them.'
+			'You can view active Card types, but only World owners or administrators with Card-type management permission can create, edit, archive, or reactivate them.'
 		)
 	).toBeVisible();
 });

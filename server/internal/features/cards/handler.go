@@ -330,7 +330,13 @@ type cardTypeListResponse struct {
 }
 
 func (h *Handler) listCardTypes(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
-	items, svcErr := h.service.ListCardTypes(r.Context(), actor, r.PathValue("worldId"))
+	var items []CardType
+	var svcErr *ServiceError
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("includeArchived")), "true") {
+		items, svcErr = h.service.ListCardTypesForManagement(r.Context(), actor, r.PathValue("worldId"))
+	} else {
+		items, svcErr = h.service.ListCardTypes(r.Context(), actor, r.PathValue("worldId"))
+	}
 	if svcErr != nil {
 		writeServiceError(w, r, h.logger, svcErr)
 		return
@@ -402,7 +408,7 @@ func (h *Handler) updateCardType(w http.ResponseWriter, r *http.Request, actor a
 	if !ok {
 		return
 	}
-	if !h.rejectUnknownKeys(w, r, object, "name", "subtypes", "propertyDefinitions") {
+	if !h.rejectUnknownKeys(w, r, object, "name", "status", "subtypes", "propertyDefinitions") {
 		return
 	}
 	req := UpdateCardTypeRequest{}
@@ -410,6 +416,12 @@ func (h *Handler) updateCardType(w http.ResponseWriter, r *http.Request, actor a
 	if raw, exists := object["name"]; exists {
 		if value, ok := parseStringField(raw, "name", &fieldErrors); ok {
 			req.Name = &value
+		}
+	}
+	if raw, exists := object["status"]; exists {
+		if value, ok := parseStringField(raw, "status", &fieldErrors); ok {
+			status := CardTypeStatus(value)
+			req.Status = &status
 		}
 	}
 	if raw, exists := object["subtypes"]; exists {

@@ -13,23 +13,47 @@ import (
 	"rossete/internal/platform/httpx"
 )
 
-// ListCardTypes returns active Card types available for Card editing.
+// ListCardTypes returns active Card types and active subtypes available for
+// new Card selection and filters. Archived definitions remain available from
+// GetCardType for rendering existing Cards and administrative views.
 func (s *Service) ListCardTypes(ctx context.Context, actor accounts.Principal, worldID string) ([]CardType, *ServiceError) {
+	return s.listCardTypes(ctx, actor, worldID, false)
+}
+
+// ListCardTypesForManagement returns all active types and archived types for
+// authorized type managers, including archived subtypes.
+func (s *Service) ListCardTypesForManagement(ctx context.Context, actor accounts.Principal, worldID string) ([]CardType, *ServiceError) {
+	return s.listCardTypes(ctx, actor, worldID, true)
+}
+
+func (s *Service) listCardTypes(ctx context.Context, actor accounts.Principal, worldID string, includeArchived bool) ([]CardType, *ServiceError) {
 	auth, svcErr := s.authorizeWorld(ctx, actor, worldID)
 	if svcErr != nil {
 		return nil, svcErr
 	}
+	includeArchived = includeArchived && auth.canManageTypes()
 	types, err := s.repo.ListCardTypes(ctx, auth.world.ID)
 	if err != nil {
 		return nil, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
-	active := make([]CardType, 0, len(types))
+	visible := make([]CardType, 0, len(types))
 	for _, cardType := range types {
-		if cardType.Status == CardTypeStatusActive {
-			active = append(active, cloneCardType(cardType))
+		if cardType.Status != CardTypeStatusActive && !includeArchived {
+			continue
 		}
+		cloned := cloneCardType(cardType)
+		if !includeArchived {
+			activeSubtypes := make([]CardSubtype, 0, len(cloned.Subtypes))
+			for _, subtype := range cloned.Subtypes {
+				if normalizeSubtypeStatus(subtype.Status) == CardSubtypeStatusActive {
+					activeSubtypes = append(activeSubtypes, subtype)
+				}
+			}
+			cloned.Subtypes = activeSubtypes
+		}
+		visible = append(visible, cloned)
 	}
-	return active, nil
+	return visible, nil
 }
 
 // GetCardType retrieves one Card type in the World, including archived types.
@@ -51,15 +75,22 @@ func (s *Service) GetCardType(ctx context.Context, actor accounts.Principal, wor
 	return cloneCardType(cardType), nil
 }
 
-func (s *Service) normalizeSubtypeRequests(items []CardSubtypeRequest, existing []CardSubtype, allowExisting bool) ([]CardSubtype, []FieldError) {
-	fields := make([]FieldError, 0)
-	result := make([]CardSubtype, 0, len(items))
+// normalizeSubtypeRequests applies ROS-005 complete-active-set semantics.
+// Listed entries become active (creating new IDs when omitted and reactivating
+// archived IDs when supplied). Existing subtypes omitted from the list are
+// archived and retained in the response; omitted archived subtypes stay
+// archived. It returns validation errors (422) and duplicate active-name
+// conflicts (409) separately so callers can report the right status.
+func (s *Service) normalizeSubtypeRequests(items []CardSubtypeRequest, existing []CardSubtype, allowExisting bool) ([]CardSubtype, []FieldError, []FieldError) {
+	validationFields := make([]FieldError, 0)
+	conflictFields := make([]FieldError, 0)
+	result := make([]CardSubtype, 0, len(items)+len(existing))
 	if len(items) > maxSubtypes {
-		fields = append(fields, FieldError{
+		validationFields = append(validationFields, FieldError{
 			Field:   "subtypes",
 			Message: "A Card type may define at most 100 subtypes.",
 		})
-		return result, fields
+		return result, validationFields, conflictFields
 	}
 	existingByID := make(map[string]CardSubtype, len(existing))
 	for _, subtype := range existing {
@@ -67,17 +98,21 @@ func (s *Service) normalizeSubtypeRequests(items []CardSubtypeRequest, existing 
 	}
 	seenIDs := make(map[string]int, len(items))
 	seenNames := make(map[string]int, len(items))
+	usedExistingIDs := make(map[string]bool, len(items))
 	for index, item := range items {
 		prefix := "subtypes[" + itoa(index) + "]"
 		name := strings.TrimSpace(item.Name)
 		if name == "" {
-			fields = append(fields, FieldError{Field: prefix + ".name", Message: "Subtype name is required."})
+			validationFields = append(validationFields, FieldError{Field: prefix + ".name", Message: "Subtype name is required."})
 		} else if utf8.RuneCountInString(name) > maxSubtypeNameLength {
-			fields = append(fields, FieldError{Field: prefix + ".name", Message: "Subtype name must be at most 120 characters."})
+			validationFields = append(validationFields, FieldError{Field: prefix + ".name", Message: "Subtype name must be at most 120 characters."})
 		} else {
 			key := strings.ToLower(name)
 			if previous, exists := seenNames[key]; exists {
-				fields = append(fields, FieldError{Field: prefix + ".name", Message: "Subtype name duplicates subtypes[" + itoa(previous) + "]."})
+				conflictFields = append(conflictFields, FieldError{
+					Field:   prefix + ".name",
+					Message: "Subtype name duplicates subtypes[" + itoa(previous) + "].name.",
+				})
 			} else {
 				seenNames[key] = index
 			}
@@ -86,29 +121,72 @@ func (s *Service) normalizeSubtypeRequests(items []CardSubtypeRequest, existing 
 		subtypeID := ""
 		if item.ID != nil {
 			if !allowExisting {
-				fields = append(fields, FieldError{Field: prefix + ".id", Message: "Subtype IDs are assigned by the server."})
+				validationFields = append(validationFields, FieldError{Field: prefix + ".id", Message: "Subtype IDs are assigned by the server."})
 			} else {
 				normalized := normalizeID(*item.ID)
 				if !validateUUID(normalized) {
-					fields = append(fields, FieldError{Field: prefix + ".id", Message: "Subtype ID must be a valid UUID."})
+					validationFields = append(validationFields, FieldError{Field: prefix + ".id", Message: "Subtype ID must be a valid UUID."})
 				} else if _, exists := existingByID[normalized]; !exists {
-					fields = append(fields, FieldError{Field: prefix + ".id", Message: "Subtype does not exist on this Card type."})
+					validationFields = append(validationFields, FieldError{Field: prefix + ".id", Message: "Subtype does not exist on this Card type."})
 				} else if previous, duplicate := seenIDs[normalized]; duplicate {
-					fields = append(fields, FieldError{Field: prefix + ".id", Message: "Subtype ID duplicates subtypes[" + itoa(previous) + "].id."})
+					validationFields = append(validationFields, FieldError{Field: prefix + ".id", Message: "Subtype ID duplicates subtypes[" + itoa(previous) + "].id."})
 				} else {
 					seenIDs[normalized] = index
+					usedExistingIDs[normalized] = true
 					subtypeID = normalized
 				}
 			}
-		} else if allowExisting {
+		} else {
 			subtypeID = s.newID()
 		}
 		if subtypeID == "" {
 			subtypeID = s.newID()
 		}
-		result = append(result, CardSubtype{ID: subtypeID, Name: name})
+		result = append(result, CardSubtype{
+			ID:     subtypeID,
+			Name:   name,
+			Status: CardSubtypeStatusActive,
+		})
 	}
-	return result, fields
+	if allowExisting {
+		for _, subtype := range existing {
+			id := normalizeID(subtype.ID)
+			if usedExistingIDs[id] {
+				continue
+			}
+			// Omitted active subtypes are archived; omitted archived subtypes
+			// remain archived. Both stay in the aggregate with their stable ID.
+			result = append(result, CardSubtype{
+				ID:     id,
+				Name:   subtype.Name,
+				Status: CardSubtypeStatusArchived,
+			})
+		}
+	}
+	return result, validationFields, conflictFields
+}
+
+func subtypeSetsEqual(left, right []CardSubtype) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	rightByID := make(map[string]CardSubtype, len(right))
+	for _, subtype := range right {
+		rightByID[normalizeID(subtype.ID)] = subtype
+	}
+	for _, subtype := range left {
+		other, exists := rightByID[normalizeID(subtype.ID)]
+		if !exists {
+			return false
+		}
+		if subtype.Name != other.Name {
+			return false
+		}
+		if normalizeSubtypeStatus(subtype.Status) != normalizeSubtypeStatus(other.Status) {
+			return false
+		}
+	}
+	return true
 }
 
 func itoa(value int) string {
@@ -138,12 +216,15 @@ func (s *Service) CreateCardType(ctx context.Context, actor accounts.Principal, 
 	if message := validateCardTypeName(name); message != "" {
 		fieldErrors = append(fieldErrors, FieldError{Field: "name", Message: message})
 	}
-	subtypes, subtypeErrors := s.normalizeSubtypeRequests(req.Subtypes, nil, false)
-	fieldErrors = append(fieldErrors, subtypeErrors...)
+	subtypes, subtypeValidation, subtypeConflicts := s.normalizeSubtypeRequests(req.Subtypes, nil, false)
+	fieldErrors = append(fieldErrors, subtypeValidation...)
 	definitions, definitionErrors := validatePropertyDefinitions(req.PropertyDefinitions)
 	fieldErrors = append(fieldErrors, definitionErrors...)
 	if len(fieldErrors) > 0 {
 		return CardType{}, validationError(http.StatusUnprocessableEntity, fieldErrors)
+	}
+	if len(subtypeConflicts) > 0 {
+		return CardType{}, conflictWithFields("card_type_conflict", "Subtype names must be unique among active subtypes.", subtypeConflicts)
 	}
 
 	cardType := CardType{
@@ -160,7 +241,7 @@ func (s *Service) CreateCardType(ctx context.Context, actor accounts.Principal, 
 	audit := s.newAudit(ctx, actor.AccountID, auth.world.ID, "card_type", cardType.ID, EventCardTypeCreated, changed, now)
 	if err := s.repo.CreateCardType(ctx, cardType, audit); err != nil {
 		if errors.Is(err, ErrCardTypeNameExists) {
-			return CardType{}, validationError(http.StatusUnprocessableEntity, []FieldError{{
+			return CardType{}, conflictWithFields("card_type_conflict", "A Card type with this name already exists in this World.", []FieldError{{
 				Field:   "name",
 				Message: "A Card type with this name already exists in this World.",
 			}})
@@ -210,87 +291,114 @@ func (s *Service) UpdateCardType(ctx context.Context, actor accounts.Principal, 
 		}
 		return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
-	if current.Status == CardTypeStatusArchived {
-		return CardType{}, conflict("invalid_state", "Archived Card types cannot be updated.")
-	}
 	if !expected.matches(current.Version) {
 		return CardType{}, preconditionFailed("Card type", current.Version)
 	}
 
-	updated := cloneCardType(current)
-	changed := make([]string, 0, 3)
 	fieldErrors := make([]FieldError, 0)
+	conflictFields := make([]FieldError, 0)
 
+	candidateName := current.Name
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
 		if message := validateCardTypeName(name); message != "" {
 			fieldErrors = append(fieldErrors, FieldError{Field: "name", Message: message})
-		} else if name != updated.Name {
-			updated.Name = name
-			changed = append(changed, "name")
+		} else {
+			candidateName = name
 		}
 	}
+
+	candidateStatus := current.Status
+	statusReactivated := false
+	if req.Status != nil {
+		status := CardTypeStatus(strings.ToLower(strings.TrimSpace(string(*req.Status))))
+		if status != CardTypeStatusActive {
+			fieldErrors = append(fieldErrors, FieldError{Field: "status", Message: "Card type status can only be reactivated to active."})
+		} else {
+			candidateStatus = CardTypeStatusActive
+			statusReactivated = current.Status == CardTypeStatusArchived
+		}
+	}
+
+	candidateSubtypes := current.Subtypes
 	if req.SubtypesSet {
-		subtypes, subtypeErrors := s.normalizeSubtypeRequests(req.Subtypes, current.Subtypes, true)
-		if len(subtypeErrors) > 0 {
-			fieldErrors = append(fieldErrors, subtypeErrors...)
-		} else if !reflect.DeepEqual(subtypes, updated.Subtypes) {
-			if conflictErr, err := s.validateSubtypeRemoval(ctx, auth.world.ID, typeID, current.Subtypes, subtypes); err != nil {
-				return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
-			} else if conflictErr != nil {
-				return CardType{}, conflictErr
-			}
-			updated.Subtypes = subtypes
-			changed = append(changed, "subtypes")
+		subtypes, subtypeValidation, subtypeConflicts := s.normalizeSubtypeRequests(req.Subtypes, current.Subtypes, true)
+		fieldErrors = append(fieldErrors, subtypeValidation...)
+		conflictFields = append(conflictFields, subtypeConflicts...)
+		if len(subtypeValidation) == 0 && len(subtypeConflicts) == 0 {
+			candidateSubtypes = subtypes
 		}
 	}
+
+	candidateDefinitions := current.PropertyDefinitions
 	if req.PropertyDefinitionsSet {
 		definitions, definitionErrors := validatePropertyDefinitions(req.PropertyDefinitions)
-		if len(definitionErrors) > 0 {
-			fieldErrors = append(fieldErrors, definitionErrors...)
-		} else {
-			cards, listErr := s.repo.ListCardsByType(ctx, auth.world.ID, typeID)
-			if listErr != nil {
-				return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
-			}
-			affectedCards := make([]string, 0)
-			affectedKeys := make(map[string]struct{})
-			for _, card := range cards {
-				_, propertyErrors, propertySvcErr := s.validateProperties(
-					ctx, auth.world.ID, definitions, card.Properties, map[string]bool{},
-				)
-				if propertySvcErr != nil {
-					return CardType{}, propertySvcErr
-				}
-				if len(propertyErrors) > 0 {
-					affectedCards = append(affectedCards, card.ID)
-					for _, propertyErr := range propertyErrors {
-						key := strings.TrimPrefix(propertyErr.Field, "properties.")
-						if key != "" {
-							affectedKeys[key] = struct{}{}
-						}
-					}
-				}
-			}
-			if len(affectedCards) > 0 {
-				sort.Strings(affectedCards)
-				keys := make([]string, 0, len(affectedKeys))
-				for key := range affectedKeys {
-					keys = append(keys, key)
-				}
-				sort.Strings(keys)
-				message := "Card type change would invalidate existing Cards. Affected Cards: " +
-					strings.Join(affectedCards, ", ") + "; properties: " + strings.Join(keys, ", ") + "."
-				return CardType{}, conflict("card_type_conflict", message)
-			}
-			if !reflect.DeepEqual(definitions, updated.PropertyDefinitions) {
-				updated.PropertyDefinitions = definitions
-				changed = append(changed, "propertyDefinitions")
-			}
+		fieldErrors = append(fieldErrors, definitionErrors...)
+		if len(definitionErrors) == 0 {
+			candidateDefinitions = definitions
 		}
 	}
+
 	if len(fieldErrors) > 0 {
 		return CardType{}, validationError(http.StatusUnprocessableEntity, fieldErrors)
+	}
+	if len(conflictFields) > 0 {
+		return CardType{}, conflictWithFields("card_type_conflict", "Subtype names must be unique among active subtypes.", conflictFields)
+	}
+	if current.Status == CardTypeStatusArchived && !statusReactivated {
+		return CardType{}, conflict("invalid_state", "Archived Card types must be reactivated before editing.")
+	}
+
+	if req.PropertyDefinitionsSet {
+		cards, listErr := s.repo.ListCardsByType(ctx, auth.world.ID, typeID)
+		if listErr != nil {
+			return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
+		}
+		affectedKeys := make(map[string]struct{})
+		for _, card := range cards {
+			_, propertyErrors, propertySvcErr := s.validateProperties(
+				ctx, auth.world.ID, candidateDefinitions, card.Properties, map[string]bool{},
+			)
+			if propertySvcErr != nil {
+				return CardType{}, propertySvcErr
+			}
+			for _, propertyErr := range propertyErrors {
+				key := strings.TrimPrefix(propertyErr.Field, "properties.")
+				if key != "" {
+					affectedKeys[key] = struct{}{}
+				}
+			}
+		}
+		if len(affectedKeys) > 0 {
+			keys := make([]string, 0, len(affectedKeys))
+			for key := range affectedKeys {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			return CardType{}, conflict(
+				"card_type_conflict",
+				"Card type change would invalidate existing Card values for properties: "+strings.Join(keys, ", ")+".",
+			)
+		}
+	}
+
+	updated := cloneCardType(current)
+	changed := make([]string, 0, 4)
+	if candidateName != current.Name {
+		updated.Name = candidateName
+		changed = append(changed, "name")
+	}
+	if candidateStatus != current.Status {
+		updated.Status = candidateStatus
+		changed = append(changed, "status")
+	}
+	if req.SubtypesSet && !subtypeSetsEqual(candidateSubtypes, current.Subtypes) {
+		updated.Subtypes = candidateSubtypes
+		changed = append(changed, "subtypes")
+	}
+	if req.PropertyDefinitionsSet && !reflect.DeepEqual(candidateDefinitions, current.PropertyDefinitions) {
+		updated.PropertyDefinitions = candidateDefinitions
+		changed = append(changed, "propertyDefinitions")
 	}
 	if len(changed) == 0 {
 		return cloneCardType(current), nil
@@ -302,7 +410,7 @@ func (s *Service) UpdateCardType(ctx context.Context, actor accounts.Principal, 
 	if err := s.repo.UpdateCardType(ctx, updated, current.Version, audit); err != nil {
 		switch {
 		case errors.Is(err, ErrCardTypeNameExists):
-			return CardType{}, validationError(http.StatusUnprocessableEntity, []FieldError{{
+			return CardType{}, conflictWithFields("card_type_conflict", "A Card type with this name already exists in this World.", []FieldError{{
 				Field:   "name",
 				Message: "A Card type with this name already exists in this World.",
 			}})
@@ -328,46 +436,7 @@ func (s *Service) UpdateCardType(ctx context.Context, actor accounts.Principal, 
 	return cloneCardType(updated), nil
 }
 
-func (s *Service) validateSubtypeRemoval(ctx context.Context, worldID, typeID string, current, updated []CardSubtype) (*ServiceError, error) {
-	retained := make(map[string]struct{}, len(updated))
-	for _, subtype := range updated {
-		retained[normalizeID(subtype.ID)] = struct{}{}
-	}
-	removed := make(map[string]struct{})
-	removedIDs := make([]string, 0)
-	for _, subtype := range current {
-		id := normalizeID(subtype.ID)
-		if _, exists := retained[id]; !exists {
-			removed[id] = struct{}{}
-			removedIDs = append(removedIDs, id)
-		}
-	}
-	if len(removed) == 0 {
-		return nil, nil
-	}
-	cards, err := s.repo.ListCardsByType(ctx, worldID, typeID)
-	if err != nil {
-		return nil, err
-	}
-	affectedCards := make([]string, 0)
-	for _, card := range cards {
-		if card.SubtypeID == nil {
-			continue
-		}
-		if _, exists := removed[normalizeID(*card.SubtypeID)]; exists {
-			affectedCards = append(affectedCards, card.ID)
-		}
-	}
-	if len(affectedCards) == 0 {
-		return nil, nil
-	}
-	sort.Strings(affectedCards)
-	sort.Strings(removedIDs)
-	return conflict("card_type_conflict", "Card type change would invalidate existing Cards. Affected Cards: "+
-		strings.Join(affectedCards, ", ")+"; subtypes: "+strings.Join(removedIDs, ", ")+"."), nil
-}
-
-// ArchiveCardType archives an unused Card type without rewriting existing Cards.
+// ArchiveCardType archives a Card type without rewriting existing Cards.
 func (s *Service) ArchiveCardType(ctx context.Context, actor accounts.Principal, worldID, typeID, ifMatch string) *ServiceError {
 	auth, svcErr := s.authorizeWorld(ctx, actor, worldID)
 	if svcErr != nil {
@@ -395,13 +464,6 @@ func (s *Service) ArchiveCardType(ctx context.Context, actor accounts.Principal,
 	}
 	if !expected.matches(current.Version) {
 		return preconditionFailed("Card type", current.Version)
-	}
-	inUse, err := s.repo.ListCardsByType(ctx, auth.world.ID, typeID)
-	if err != nil {
-		return unavailable("Card service is temporarily unavailable. Try again shortly.")
-	}
-	if len(inUse) > 0 {
-		return conflict("card_type_in_use", "Card type cannot be archived while active Cards use it.")
 	}
 
 	now := s.now().UTC()

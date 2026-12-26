@@ -35,10 +35,20 @@ type CardReference struct {
 	CardID string `json:"cardId"`
 }
 
+// CardSubtypeStatus shares the active/archived lifecycle vocabulary with Card
+// types while keeping subtype status independent from the parent type status.
+type CardSubtypeStatus = CardTypeStatus
+
+const (
+	CardSubtypeStatusActive   = CardTypeStatusActive
+	CardSubtypeStatusArchived = CardTypeStatusArchived
+)
+
 // CardSubtype classifies Cards within a Card type.
 type CardSubtype struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Status CardSubtypeStatus `json:"status"`
 }
 
 // CardSubtypeRequest is a subtype entry in a Card type create/update payload.
@@ -187,8 +197,10 @@ type CreateCardTypeRequest struct {
 }
 
 // UpdateCardTypeRequest is the merge-patch payload for PATCH Card types.
+// Status is optional: setting it to active reactivates an archived type.
 type UpdateCardTypeRequest struct {
 	Name                   *string
+	Status                 *CardTypeStatus
 	Subtypes               []CardSubtypeRequest
 	SubtypesSet            bool
 	PropertyDefinitions    []CardPropertyDefinition
@@ -196,7 +208,7 @@ type UpdateCardTypeRequest struct {
 }
 
 func (r UpdateCardTypeRequest) Empty() bool {
-	return r.Name == nil && !r.SubtypesSet && !r.PropertyDefinitionsSet
+	return r.Name == nil && r.Status == nil && !r.SubtypesSet && !r.PropertyDefinitionsSet
 }
 
 // AuditEntry captures one Card or Card-type mutation for the audit trail.
@@ -337,15 +349,23 @@ func cloneCard(card Card) Card {
 	return cloned
 }
 
+func normalizeSubtypeStatus(status CardSubtypeStatus) CardSubtypeStatus {
+	if status == "" {
+		return CardSubtypeStatusActive
+	}
+	return status
+}
+
 func cloneCardType(cardType CardType) CardType {
-	if cardType.Subtypes == nil {
-		cardType.Subtypes = []CardSubtype{}
+	cloned := cardType
+	cloned.Subtypes = make([]CardSubtype, len(cardType.Subtypes))
+	for index, subtype := range cardType.Subtypes {
+		subtype.Status = normalizeSubtypeStatus(subtype.Status)
+		cloned.Subtypes[index] = subtype
 	}
 	if cardType.PropertyDefinitions == nil {
-		cardType.PropertyDefinitions = []CardPropertyDefinition{}
+		cloned.PropertyDefinitions = []CardPropertyDefinition{}
 	}
-	cloned := cardType
-	cloned.Subtypes = append([]CardSubtype(nil), cardType.Subtypes...)
 	cloned.PropertyDefinitions = make([]CardPropertyDefinition, len(cardType.PropertyDefinitions))
 	for index, definition := range cardType.PropertyDefinitions {
 		cloned.PropertyDefinitions[index] = definition

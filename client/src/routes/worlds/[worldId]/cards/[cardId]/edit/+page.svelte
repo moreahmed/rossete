@@ -7,6 +7,7 @@
 		CardApiError,
 		etagForCard,
 		getCard,
+		getCardType,
 		listCardTypes,
 		updateCard,
 		type Card,
@@ -133,6 +134,25 @@
 		};
 	}
 
+	async function ensureCardTypeDefinition(id: string, targetCard: Card, seq: number) {
+		const listed = cardTypes.find((entry) => entry.id === targetCard.typeId);
+		const missingSubtype =
+			Boolean(targetCard.subtypeId) &&
+			!listed?.subtypes.some((subtype) => subtype.id === targetCard.subtypeId);
+		if (listed && !missingSubtype) return;
+		try {
+			const result = await getCardType(id, targetCard.typeId);
+			if (seq !== requestSeq) return;
+			cardTypes = [
+				...cardTypes.filter((entry) => entry.id !== result.cardType.id),
+				result.cardType
+			];
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+		} catch {
+			// The Card remains renderable with whatever definitions are available.
+		}
+	}
+
 	function resetMessages() {
 		generalError = null;
 		conflictMessage = null;
@@ -191,6 +211,8 @@
 				return;
 			}
 
+			await ensureCardTypeDefinition(id, card, seq);
+			if (seq !== requestSeq) return;
 			const serverForm = cardToForm(card);
 			const serverEtag = etagForCard(card, cardResult.etag);
 			const saved = await readCardDraft<CardFormValues>(cardEditDraftKey(id, targetCardId));
@@ -291,6 +313,7 @@
 			const result = await getCard(worldId, cardId);
 			card = result.card;
 			etag = result.etag;
+			await ensureCardTypeDefinition(worldId, result.card, requestSeq);
 			capabilities = mergeCapabilities(capabilities, result.capabilities);
 			const serverForm = cardToForm(result.card);
 			form = serverForm;
@@ -327,7 +350,7 @@
 		draftCopyError = null;
 
 		const activeType = selectedType;
-		const clientErrors = validateCardForm(form, activeType, 'edit');
+		const clientErrors = validateCardForm(form, activeType, 'edit', card);
 		errors = clientErrors;
 		if (Object.keys(clientErrors).length > 0) {
 			await persistDraft(draftPending);
@@ -631,6 +654,7 @@
 				mode="edit"
 				disabled={saving || permissionDenied || !canUpdate}
 				{worldId}
+				originalCard={card}
 			/>
 
 			<section class="rs-panel space-y-3 p-5" aria-labelledby="edit-blocks-note-heading">

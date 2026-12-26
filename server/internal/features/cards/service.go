@@ -613,8 +613,8 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 		normalized := normalizeID(*req.SubtypeID)
 		if !validateUUID(normalized) {
 			fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype ID must be a valid UUID."})
-		} else if typeLoaded && !subtypeBelongsTo(cardType, normalized) {
-			fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype must belong to the selected Card type."})
+		} else if typeLoaded && !activeSubtypeOf(cardType, normalized) {
+			fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype must be an active subtype of the selected Card type."})
 		} else {
 			subtypeID = &normalized
 		}
@@ -744,10 +744,10 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 	return cloneCard(stored), nil
 }
 
-func subtypeBelongsTo(cardType CardType, subtypeID string) bool {
+func activeSubtypeOf(cardType CardType, subtypeID string) bool {
 	for _, subtype := range cardType.Subtypes {
 		if normalizeID(subtype.ID) == normalizeID(subtypeID) {
-			return true
+			return normalizeSubtypeStatus(subtype.Status) == CardSubtypeStatusActive
 		}
 	}
 	return false
@@ -963,7 +963,8 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 	if typeErr != nil && !errors.Is(typeErr, ErrCardTypeNotFound) {
 		return Card{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
-	if typeErr != nil && req.TypeID == nil && !req.PropertiesSet && !req.SubtypeIDSet {
+	typeLoaded := typeErr == nil
+	if !typeLoaded && req.TypeID == nil && !req.PropertiesSet && !req.SubtypeIDSet {
 		// Keep the existing card usable even if its legacy type record is missing
 		// from a dependency that is not being edited.
 		effectiveType = CardType{ID: updated.TypeID, WorldID: auth.world.ID}
@@ -973,7 +974,7 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 		typeID := normalizeID(*req.TypeID)
 		if !validateUUID(typeID) {
 			fieldErrors = append(fieldErrors, FieldError{Field: "typeId", Message: "Type ID must be a valid UUID."})
-		} else {
+		} else if typeID != normalizeID(updated.TypeID) {
 			loaded, err := s.resolveCardType(ctx, auth.world.ID, typeID)
 			if err != nil {
 				if errors.Is(err, ErrCardTypeNotFound) {
@@ -984,12 +985,11 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 			} else if loaded.Status != CardTypeStatusActive {
 				fieldErrors = append(fieldErrors, FieldError{Field: "typeId", Message: "Card type must be active."})
 			} else {
-				if typeID != normalizeID(updated.TypeID) {
-					updated.TypeID = typeID
-					typeChanged = true
-					changed = append(changed, "typeId")
-				}
+				updated.TypeID = typeID
+				typeChanged = true
+				changed = append(changed, "typeId")
 				effectiveType = loaded
+				typeLoaded = true
 			}
 		}
 	}
@@ -997,23 +997,34 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 	if req.SubtypeIDSet {
 		if req.SubtypeID == nil {
 			if updated.SubtypeID != nil {
-				updated.SubtypeID = nil
-				changed = append(changed, "subtypeId")
+				if !typeLoaded || effectiveType.Status != CardTypeStatusActive {
+					fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Card type must be active to change the subtype."})
+				} else {
+					updated.SubtypeID = nil
+					changed = append(changed, "subtypeId")
+				}
 			}
 		} else {
 			normalized := normalizeID(*req.SubtypeID)
 			if !validateUUID(normalized) {
 				fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype ID must be a valid UUID."})
-			} else if !subtypeBelongsTo(effectiveType, normalized) {
-				fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype must belong to the selected Card type."})
-			} else if updated.SubtypeID == nil || normalizeID(*updated.SubtypeID) != normalized {
-				updated.SubtypeID = &normalized
-				changed = append(changed, "subtypeId")
+			} else {
+				sameAsCurrent := !typeChanged && updated.SubtypeID != nil && normalizeID(*updated.SubtypeID) == normalized
+				if sameAsCurrent {
+					// Retaining an existing archived subtype is allowed on unrelated edits.
+				} else if !typeLoaded || effectiveType.Status != CardTypeStatusActive || !activeSubtypeOf(effectiveType, normalized) {
+					fieldErrors = append(fieldErrors, FieldError{Field: "subtypeId", Message: "Subtype must be an active subtype of the selected Card type."})
+				} else if updated.SubtypeID == nil || normalizeID(*updated.SubtypeID) != normalized {
+					updated.SubtypeID = &normalized
+					changed = append(changed, "subtypeId")
+				}
 			}
 		}
-	} else if typeChanged && updated.SubtypeID != nil && !subtypeBelongsTo(effectiveType, *updated.SubtypeID) {
-		updated.SubtypeID = nil
-		changed = append(changed, "subtypeId")
+	} else if typeChanged {
+		if updated.SubtypeID != nil && (!typeLoaded || !activeSubtypeOf(effectiveType, *updated.SubtypeID)) {
+			updated.SubtypeID = nil
+			changed = append(changed, "subtypeId")
+		}
 	}
 
 	if req.CoverImageSet {
