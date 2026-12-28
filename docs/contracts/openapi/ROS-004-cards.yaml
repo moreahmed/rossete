@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Rossete Cards API
-  version: 1.0.0
-  description: World-scoped Card CRUD and Card type management contract for ROS-004 and ROS-005.
+  version: 1.1.0
+  description: World-scoped Card CRUD and Card type management contract for ROS-004 and ROS-005. Cards may be typed or untyped; media bytes are managed by the media subsystem.
 servers:
   - url: /api/v1
 security:
@@ -25,6 +25,7 @@ paths:
         - name: typeId
           in: query
           schema: { type: string, format: uuid }
+          description: Filters typed Cards only; untyped Cards are excluded when this filter is supplied.
         - name: parentDocumentId
           in: query
           schema: { type: string, format: uuid }
@@ -48,7 +49,11 @@ paths:
     post:
       tags: [Cards]
       operationId: createCard
-      summary: Create a Card in a World
+      summary: Create a typed or untyped Card in a World
+      description: >-
+        typeId is optional. Omit it or set null to create an untyped Card.
+        Untyped Cards have null subtypeId and empty properties, but support
+        names, aliases, cover images, content blocks, and normal CRUD.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -97,7 +102,12 @@ paths:
     patch:
       tags: [Cards]
       operationId: updateCard
-      summary: Update mutable Card fields
+      summary: Update mutable Card fields, including type assignment
+      description: >-
+        Setting typeId to null converts a typed Card to untyped only when the
+        same patch sets subtypeId to null and explicitly sets properties to {}
+        if the Card currently has typed properties. The server never silently
+        discards typed values.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -428,6 +438,11 @@ components:
         - type: boolean
         - $ref: '#/components/schemas/CardReference'
     CoverImage:
+      description: >-
+        Persisted media reference selected through the client media picker. The
+        client must never ask users to enter mediaId manually. Upload, browse,
+        search, preview, and media authorization are owned by the media subsystem;
+        ROS-004 stores only the selected asset ID and presentation transform.
       type: object
       additionalProperties: false
       required: [mediaId]
@@ -477,8 +492,14 @@ components:
         aliases:
           type: array
           items: { type: string }
-        typeId: { type: string, format: uuid }
-        subtypeId: { type: [string, 'null'], format: uuid }
+        typeId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional. Omit or set null to create an untyped Card.
+        subtypeId:
+          type: [string, 'null']
+          format: uuid
+          description: Must be null or omitted when typeId is null.
         coverImage:
           oneOf:
             - $ref: '#/components/schemas/CoverImage'
@@ -487,6 +508,7 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/CardPropertyValue'
+          description: Must be empty or omitted for untyped Cards; typed values require a non-null typeId.
         contentBlocks:
           type: array
           items:
@@ -502,7 +524,7 @@ components:
     CreateCardRequest:
       type: object
       additionalProperties: false
-      required: [name, typeId]
+      required: [name]
       properties:
         parentDocumentId: { type: [string, 'null'], format: uuid }
         name: { type: string, minLength: 1, maxLength: 200 }
@@ -510,7 +532,10 @@ components:
           type: array
           maxItems: 50
           items: { type: string, minLength: 1, maxLength: 200 }
-        typeId: { type: string, format: uuid }
+        typeId:
+          type: [string, 'null']
+          format: uuid
+          description: Null converts a Card to untyped only with subtypeId null and explicit property clearing.
         subtypeId: { type: [string, 'null'], format: uuid }
         coverImage:
           oneOf:
