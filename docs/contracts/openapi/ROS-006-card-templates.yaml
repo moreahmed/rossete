@@ -313,6 +313,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         worldId: { type: string, format: uuid }
+        sourceSystemTemplateId: { type: [string, 'null'], format: uuid }
+        sourceSystemTemplateVersion: { type: [integer, 'null'], minimum: 1 }
         name: { type: string, minLength: 1, maxLength: 120 }
         typeId: { type: [string, 'null'], format: uuid }
         subtypeId: { type: [string, 'null'], format: uuid }
@@ -363,7 +365,7 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Active Card type in this World, or null for an untyped template.
+          description: Active Card type in this World, or null for an untyped template. Omit when sourceSystemTemplateId is supplied.
         subtypeId:
           type: [string, 'null']
           format: uuid
@@ -371,7 +373,7 @@ components:
         sourceSystemTemplateId:
           type: string
           format: uuid
-          description: Optional immutable system template to duplicate. The server snapshots it into a new custom template.
+          description: Optional immutable system template to duplicate. The server snapshots it into a new custom template. When supplied, typeId/subtypeId must be omitted; the server resolves stable keys in this World.
         propertyValues:
           type: object
           additionalProperties:
@@ -424,6 +426,8 @@ components:
       properties:
         templateId: { type: string, format: uuid }
         templateVersion: { type: integer, minimum: 1 }
+        templateSourceSystemTemplateId: { type: [string, 'null'], format: uuid }
+        templateSourceSystemTemplateVersion: { type: [integer, 'null'], minimum: 1 }
         templateSource:
           type: string
           enum: [system, world]
