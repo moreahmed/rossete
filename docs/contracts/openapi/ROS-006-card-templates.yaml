@@ -1,12 +1,14 @@
 openapi: 3.1.0
 info:
   title: Rossete Card Templates API
-  version: 1.0.0
+  version: 1.1.0
   description: >-
-    World-scoped reusable Card template management contract for ROS-006.
-    Templates snapshot initial Card fields and never become authoritative after
-    a Card is created. Applying a template returns a normalized draft for the
-    canonical Card creation endpoint and does not create a Card.
+    Global immutable system templates and World-owned customizable Card templates contract for ROS-006.
+    System templates are globally owned, immutable platform resources available
+    to every World, including existing Worlds, without per-World seeding.
+    World custom templates are World-owned and editable. Applying either kind
+    resolves a snapshot into a draft for ROS-004 and does not create a Card.
+    Duplicating a system template creates an independent World custom template.
 servers:
   - url: /api/v1
 security:
@@ -14,6 +16,54 @@ security:
 tags:
   - name: Card templates
 paths:
+  /system/card-templates:
+    get:
+      tags: [Card templates]
+      operationId: listSystemCardTemplates
+      summary: List globally available immutable system Card templates
+      parameters:
+        - name: typeKey
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 120 }
+          description: Stable platform Card type key; omit to include untyped templates too.
+      responses:
+        '200':
+          description: Published system templates available to every World.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemCardTemplateList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /system/card-templates/{templateId}/apply:
+    parameters:
+      - $ref: '#/components/parameters/TemplateId'
+    post:
+      tags: [Card templates]
+      operationId: applySystemCardTemplate
+      summary: Resolve an immutable system template in a target World
+      parameters:
+        - name: worldId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+          description: Target World in which the resulting Card draft will be created.
+      description: >-
+        Resolves the system template's stable typeKey against the target World's
+        active Card types. For untyped templates typeId and subtypeId are null.
+        This operation does not create a Card or a custom template.
+      responses:
+        '200':
+          description: Resolved Card creation draft; no Card has been created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardTemplateApplyResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /worlds/{worldId}/card-templates:
     parameters:
       - $ref: '#/components/parameters/WorldId'
@@ -46,7 +96,12 @@ paths:
     post:
       tags: [Card templates]
       operationId: createCardTemplate
-      summary: Create a reusable Card template within an active Card type
+      summary: Create a World-owned reusable Card template
+      description: >-
+        Custom templates belong to this World and can be edited by authorized
+        World members. typeId may be null for an untyped template. To duplicate
+        a system template, provide sourceSystemTemplateId; the server resolves
+        its stable typeKey and stores an independent World-owned snapshot.
       requestBody:
         required: true
         content:
@@ -240,6 +295,7 @@ components:
           description: Validated against the registered block schema for `type`.
           additionalProperties: true
     CardTemplate:
+      description: World-owned editable custom template. Never a live pointer to a system template.
       type: object
       additionalProperties: false
       required:
@@ -258,7 +314,7 @@ components:
         id: { type: string, format: uuid }
         worldId: { type: string, format: uuid }
         name: { type: string, minLength: 1, maxLength: 120 }
-        typeId: { type: string, format: uuid }
+        typeId: { type: [string, 'null'], format: uuid }
         subtypeId: { type: [string, 'null'], format: uuid }
         propertyValues:
           type: object
@@ -273,20 +329,49 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         version: { type: integer, minimum: 1 }
+    SystemCardTemplate:
+      type: object
+      additionalProperties: false
+      required: [id, name, typeKey, subtypeKey, propertyValues, contentBlocks, version]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        typeKey: { type: [string, 'null'], description: Stable platform Card type key; null means untyped. }
+        subtypeKey: { type: [string, 'null'], description: Stable subtype key within typeKey; null when untyped or no subtype. }
+        propertyValues:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/CardPropertyValue' }
+          description: Must be empty for untyped system templates.
+        contentBlocks:
+          type: array
+          items: { $ref: '#/components/schemas/ContentBlock' }
+        version: { type: integer, minimum: 1 }
+    SystemCardTemplateList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SystemCardTemplate' }
     CreateCardTemplateRequest:
       type: object
       additionalProperties: false
-      required: [name, typeId]
+      required: [name]
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
         typeId:
-          type: string
+          type: [string, 'null']
           format: uuid
-          description: Must be an active Card type in the same World.
+          description: Active Card type in this World, or null for an untyped template.
         subtypeId:
           type: [string, 'null']
           format: uuid
-          description: Optional active subtype belonging to typeId.
+          description: Optional active subtype belonging to typeId; must be null when typeId is null.
+        sourceSystemTemplateId:
+          type: string
+          format: uuid
+          description: Optional immutable system template to duplicate. The server snapshots it into a new custom template.
         propertyValues:
           type: object
           additionalProperties:
@@ -331,6 +416,7 @@ components:
       required:
         - templateId
         - templateVersion
+        - templateSource
         - typeId
         - subtypeId
         - properties
@@ -338,7 +424,11 @@ components:
       properties:
         templateId: { type: string, format: uuid }
         templateVersion: { type: integer, minimum: 1 }
-        typeId: { type: string, format: uuid }
+        templateSource:
+          type: string
+          enum: [system, world]
+          description: Origin of the immutable snapshot used to build this draft.
+        typeId: { type: [string, 'null'], format: uuid } 
         subtypeId: { type: [string, 'null'], format: uuid }
         properties:
           type: object
@@ -400,7 +490,7 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     Conflict:
       description: >-
-        Duplicate active template name, unavailable type/subtype state, or
+        Duplicate active custom template name, unresolved system typeKey in the target World, unavailable type/subtype state, or
         invalid lifecycle transition (for example applying or editing an
         archived template)
       content:
