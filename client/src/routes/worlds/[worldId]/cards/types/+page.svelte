@@ -39,7 +39,6 @@
 		buildCardTemplatePatch,
 		buildCreateCardTemplateRequest,
 		cardTemplateToForm,
-		cloneContentBlocks,
 		duplicateTemplateForm,
 		emptyCardTemplateForm,
 		isCardTemplateFormPristine,
@@ -212,20 +211,9 @@
 	let templateFormType = $derived(types.find((type) => type.id === templateFormTypeId) ?? null);
 	let templateActionBusy = $derived(
 		Boolean(
-			templateLoadingForm ||
-			templateSaving ||
-			archiveTemplateArchiving ||
-			reactivatingTemplateId
+			templateLoadingForm || templateSaving || archiveTemplateArchiving || reactivatingTemplateId
 		)
 	);
-	let templatePanelBusy = $derived(
-		Boolean(templateSaving || templateLoadingForm || templateFormOpen)
-	);
-
-	function typeTemplates(typeId: string): CardTemplate[] {
-		return templates.filter((template) => template.typeId === typeId);
-	}
-
 	function activeTypeTemplates(typeId: string): CardTemplate[] {
 		return activeTemplates.filter((template) => template.typeId === typeId);
 	}
@@ -260,7 +248,7 @@
 		const known = new Set(definitions.map((definition) => definition.key));
 		for (const [key, value] of Object.entries(template.propertyValues ?? {})) {
 			if (!known.has(key)) {
-				entries.push({ key, label: key, value: cardPropertyDisplay(value as never) });
+				entries.push({ key, label: key, value: cardPropertyDisplay(value) });
 			}
 		}
 		return entries;
@@ -512,7 +500,7 @@
 		try {
 			const templatesPromise = listCardTemplates(id, { includeArchived: true }).then(
 				(result) => ({ result, error: null as unknown }),
-				(error) => ({ result: null, error })
+				(error: unknown) => ({ result: null, error })
 			);
 			const [worldResult, typesResult, templateOutcome] = await Promise.all([
 				fetchWorld(id),
@@ -1446,8 +1434,7 @@
 
 		const type = templateFormType;
 		if (!type || type.status === 'archived') {
-			templateGeneralError =
-				'Card templates can only be created or edited for active Card types.';
+			templateGeneralError = 'Card templates can only be created or edited for active Card types.';
 			return;
 		}
 		const validation = validateCardTemplateForm(
@@ -1471,7 +1458,10 @@
 				);
 				templateDraftReady = false;
 				await removeCardDraft(templateDraftKey);
-				templates = [...templates.filter((entry) => entry.id !== result.template.id), result.template];
+				templates = [
+					...templates.filter((entry) => entry.id !== result.template.id),
+					result.template
+				];
 				capabilities = mergeCapabilities(capabilities, result.capabilities);
 				const createdName = result.template.name;
 				const typeName = type.name;
@@ -2311,10 +2301,7 @@
 			<section class="rs-panel space-y-5 p-5" aria-labelledby="card-template-form-heading">
 				<div class="flex flex-wrap items-start justify-between gap-3">
 					<div>
-						<h2
-							id="card-template-form-heading"
-							class="text-lg font-semibold text-foreground"
-						>
+						<h2 id="card-template-form-heading" class="text-lg font-semibold text-foreground">
 							{templateFormMode === 'create'
 								? 'Create Card template'
 								: `Edit ${templateEditing?.name ?? 'Card template'}`}
@@ -2388,8 +2375,8 @@
 						<p class="font-medium">Conflict: {templateConflictMessage}</p>
 						<p class="mt-1">
 							The server rejected this Card template change. Property values and blocks are
-							validated against the current Card type, and subtype/template names may conflict
-							with newer changes. Your local template draft is still in the form.
+							validated against the current Card type, and subtype/template names may conflict with
+							newer changes. Your local template draft is still in the form.
 						</p>
 						<div class="mt-3 flex flex-wrap items-center gap-2">
 							{#if templateFormMode === 'edit'}
@@ -2421,7 +2408,9 @@
 				{/if}
 
 				{#if templateDraftCopied}
-					<p role="status" class="text-xs text-success">Card template draft copied to the clipboard.</p>
+					<p role="status" class="text-xs text-success">
+						Card template draft copied to the clipboard.
+					</p>
 				{/if}
 				{#if templateDraftCopyError}
 					<p role="alert" class="text-xs text-danger">{templateDraftCopyError}</p>
@@ -2654,8 +2643,8 @@
 											{#if typeActiveTemplates.length === 0}
 												{#if type.name.toLowerCase() === 'species' && activeSubtypes.length === 0}
 													<p class="mt-3 text-sm text-muted-foreground">
-														Species has no starter subtypes or templates yet. Create a new
-														template to define reusable Species content.
+														Species has no starter subtypes or templates yet. Create a new template
+														to define reusable Species content.
 													</p>
 												{:else}
 													<p class="mt-3 text-sm text-muted-foreground">
@@ -2686,8 +2675,8 @@
 																	<p class="mt-1 text-xs text-muted-foreground">
 																		Default subtype: {subtypeName(type, template.subtypeId)} · {Object.keys(
 																			template.propertyValues ?? {}
-																		).length} property values · {template.contentBlocks?.length ?? 0} content
-																		blocks
+																		).length} property values · {template.contentBlocks?.length ??
+																			0} content blocks
 																	</p>
 																</div>
 																<div class="flex flex-wrap items-center gap-1.5">
@@ -2864,22 +2853,16 @@
 		{/if}
 
 		{#if canManage && archivedTemplates.length > 0}
-			<section
-				class="rs-panel overflow-hidden"
-				aria-labelledby="archived-card-templates-heading"
-			>
+			<section class="rs-panel overflow-hidden" aria-labelledby="archived-card-templates-heading">
 				<div class="border-b border-border px-4 py-3">
-					<h2
-						id="archived-card-templates-heading"
-						class="text-base font-semibold text-foreground"
-					>
+					<h2 id="archived-card-templates-heading" class="text-base font-semibold text-foreground">
 						Archived Card templates
 					</h2>
 					<p class="mt-1 text-xs text-muted-foreground">
 						{archivedTemplates.length} archived {archivedTemplates.length === 1
 							? 'template'
-							: 'templates'}. Archived templates stay available for reference and can be
-						reactivated for new Card drafts.
+							: 'templates'}. Archived templates stay available for reference and can be reactivated
+						for new Card drafts.
 					</p>
 				</div>
 				<ul class="divide-y divide-border">
@@ -2896,7 +2879,9 @@
 										</span>
 										<span class="text-xs text-muted-foreground">Version {template.version}</span>
 									</div>
-									<div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+									<div
+										class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+									>
 										<span>Type: {templateTypeName(template)}</span>
 										<span aria-hidden="true">·</span>
 										<span>Default subtype: {templateSubtypeLabel(template)}</span>
@@ -3100,9 +3085,7 @@
 		{:else if templateView}
 			<div class="space-y-4 text-sm">
 				<div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-					<span
-						class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-foreground"
-					>
+					<span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-foreground">
 						{templateView.status === 'archived' ? 'Archived' : 'Active'}
 					</span>
 					<span>Version {templateView.version}</span>
@@ -3125,7 +3108,9 @@
 					{:else}
 						<dl class="mt-2 space-y-1.5">
 							{#each templatePropertyEntries(templateView) as entry (entry.key)}
-								<div class="flex items-start justify-between gap-4 rounded-md bg-surface-2 px-3 py-2">
+								<div
+									class="flex items-start justify-between gap-4 rounded-md bg-surface-2 px-3 py-2"
+								>
 									<dt class="text-muted-foreground">
 										{entry.label}
 										<span class="font-mono text-[0.68rem] text-subtle">({entry.key})</span>
@@ -3177,9 +3162,9 @@
 		{#if archiveTemplateTarget}
 			<div class="space-y-4 text-sm text-muted-foreground">
 				<p>
-					Archive <strong class="text-foreground">{archiveTemplateTarget.name}</strong> so it can no
-					longer be selected for new Card drafts. Existing Cards created from it keep their values
-					and content blocks.
+					Archive <strong class="text-foreground">{archiveTemplateTarget.name}</strong> so it can no longer
+					be selected for new Card drafts. Existing Cards created from it keep their values and content
+					blocks.
 				</p>
 				<p>
 					The template and its stable ID are preserved, so an authorized manager can reactivate it

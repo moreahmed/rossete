@@ -57,7 +57,10 @@
 		templates.find((template) => template.id === selectedTemplateId) ?? null
 	);
 	let visibleOptions = $derived.by(() => {
-		if (currentTemplate && !filteredTemplates.some((template) => template.id === currentTemplate.id)) {
+		if (
+			currentTemplate &&
+			!filteredTemplates.some((template) => template.id === currentTemplate.id)
+		) {
 			return [...filteredTemplates, currentTemplate];
 		}
 		return filteredTemplates;
@@ -101,9 +104,9 @@
 			Start a new Card
 		</h2>
 		<p class="mt-1 text-sm text-muted-foreground">
-			Start from <strong class="text-foreground">Blank</strong> or pick an active reusable template.
-			Applying a template only fills this draft; you can edit the type, subtype, properties, and
-			content blocks before creating the Card.
+			Start from <strong class="text-foreground">Blank</strong> or pick an active reusable template. Applying
+			a template only fills this draft; you can edit the type, subtype, properties, and content blocks
+			before creating the Card.
 		</p>
 	</div>
 
@@ -128,10 +131,7 @@
 
 	<div class="grid gap-4 sm:grid-cols-2">
 		<div>
-			<label
-				for="card-template-search"
-				class="block text-xs font-medium text-muted-foreground"
-			>
+			<label for="card-template-search" class="block text-xs font-medium text-muted-foreground">
 				Search templates
 			</label>
 			<input
@@ -145,10 +145,7 @@
 			/>
 		</div>
 		<div>
-			<label
-				for="card-template-chooser"
-				class="block text-xs font-medium text-muted-foreground"
-			>
+			<label for="card-template-chooser" class="block text-xs font-medium text-muted-foreground">
 				Starter template
 			</label>
 			<select
@@ -195,8 +192,8 @@
 			</p>
 		{:else if selectedType && scopedTemplates.length === 0}
 			<p class="text-xs text-muted-foreground">
-				No active templates for {selectedType.name} yet. Choose Blank to create a Card without a
-				template, or create a template from Card types.
+				No active templates for {selectedType.name} yet. Choose Blank to create a Card without a template,
+				or create a template from Card types.
 			</p>
 		{:else if normalizedSearch && filteredTemplates.length === 0}
 			<p role="status" class="text-xs text-muted-foreground">No templates match this search.</p>

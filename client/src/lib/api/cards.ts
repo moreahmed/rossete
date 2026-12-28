@@ -395,10 +395,7 @@ export function etagForCardType(cardType: CardType, etag?: string | null): strin
 	return etag || `"${cardType.version}"`;
 }
 
-export function etagForCardTemplate(
-	template: CardTemplate,
-	etag?: string | null
-): string {
+export function etagForCardTemplate(template: CardTemplate, etag?: string | null): string {
 	return etag || `"${template.version}"`;
 }
 

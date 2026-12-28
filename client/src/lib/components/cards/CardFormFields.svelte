@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { listCards, type Card, type CardType, type ContentBlock } from '#lib/api/cards.ts';
 	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
 	import { cardErrorText } from '#lib/cards/errors.ts';
@@ -24,6 +25,7 @@
 	}
 
 	let {
+		onTypeChange = undefined,
 		values = $bindable(),
 		errors = $bindable({}),
 		cardTypes,
@@ -77,13 +79,11 @@
 	let referenceOptionsLoading = $state(false);
 	let referenceOptionsLoaded = $state(false);
 	let referenceOptionsError = $state<string | null>(null);
-	let referenceOptionsWorld = $state('');
 	let referenceOptionsSeq = 0;
 
 	async function loadReferenceOptions(id: string, force = false) {
 		if (!id || (referenceOptionsLoading && !force)) return;
 		const seq = ++referenceOptionsSeq;
-		referenceOptionsWorld = id;
 		referenceOptionsLoading = true;
 		referenceOptionsError = null;
 		if (!force) {
@@ -106,10 +106,8 @@
 		}
 	}
 
-	$effect(() => {
-		if (!needsCardReferences || !worldId) return;
-		if (referenceOptionsWorld === worldId && referenceOptionsLoaded) return;
-		void loadReferenceOptions(worldId);
+	onMount(() => {
+		if (needsCardReferences && worldId) void loadReferenceOptions(worldId);
 	});
 
 	let blockEditorOpen = $state(false);
@@ -135,6 +133,13 @@
 	function handleTypeChange(event: Event) {
 		const nextTypeId = (event.currentTarget as HTMLSelectElement).value;
 		values.typeId = nextTypeId;
+		onTypeChange?.();
+		const nextTypeNeedsReferences = (
+			cardTypes.find((type) => type.id === nextTypeId)?.propertyDefinitions ?? []
+		).some((definition) => definition.kind === 'cardReference');
+		if (nextTypeNeedsReferences && worldId && !referenceOptionsLoaded) {
+			void loadReferenceOptions(worldId);
+		}
 		if (!values.subtypeId) return;
 		const nextType = cardTypes.find((type) => type.id === nextTypeId) ?? null;
 		const retainedSubtype =

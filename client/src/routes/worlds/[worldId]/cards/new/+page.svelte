@@ -28,10 +28,7 @@
 		toCardPageError,
 		type PageErrorState
 	} from '#lib/cards/errors.ts';
-	import {
-		cloneContentBlocks,
-		templatePropertyValueToForm
-	} from '#lib/cards/templates.ts';
+	import { cloneContentBlocks, templatePropertyValueToForm } from '#lib/cards/templates.ts';
 	import {
 		buildCreateCardInput,
 		emptyCardForm,
@@ -186,7 +183,8 @@
 			applyError = isCardOfflineError(error)
 				? `Template could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`
 				: `Template "${template.name}" could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`;
-			applyErrorRetryable = isCardOfflineError(error) || (error instanceof CardApiError && error.status >= 500);
+			applyErrorRetryable =
+				isCardOfflineError(error) || (error instanceof CardApiError && error.status >= 500);
 		} finally {
 			applyingTemplateId = null;
 		}
@@ -214,20 +212,6 @@
 		if (!worldId) return;
 		void loadTemplates(worldId);
 	}
-
-	$effect(() => {
-		const typeId = form.typeId;
-		if (!selectedTemplateId) return;
-		const template = templates.find((entry) => entry.id === selectedTemplateId);
-		if (template && template.typeId !== typeId) {
-			selectedTemplateId = '';
-			appliedTemplateId = '';
-			appliedTemplateName = '';
-			applyNotice = null;
-			applyError = null;
-			applyErrorRetryable = false;
-		}
-	});
 
 	function resetMessages() {
 		generalError = null;
@@ -593,8 +577,8 @@
 					{applyNotice}
 					{#if appliedTemplateName}
 						<span class="block text-xs text-muted-foreground">
-							Applied template: {appliedTemplateName}. Changing the Card type clears this
-							selection; the subtype remains editable independently.
+							Applied template: {appliedTemplateName}. Changing the Card type clears this selection;
+							the subtype remains editable independently.
 						</span>
 					{/if}
 				</div>
@@ -623,6 +607,7 @@
 				mode="create"
 				disabled={saving || permissionDenied}
 				{worldId}
+				onTypeChange={clearTemplateSelectionState}
 			/>
 
 			<div class="flex flex-wrap items-center gap-2">

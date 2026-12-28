@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		listCards,
 		type Card,
@@ -48,20 +49,16 @@
 
 	let referenceOptions = $state<Card[]>([]);
 	let referenceOptionsLoading = $state(false);
-	let referenceOptionsLoaded = $state(false);
 	let referenceOptionsError = $state<string | null>(null);
-	let referenceOptionsWorld = $state('');
 	let referenceOptionsSeq = 0;
 
 	async function loadReferenceOptions(id: string, force = false) {
 		if (!id || (referenceOptionsLoading && !force)) return;
 		const seq = ++referenceOptionsSeq;
-		referenceOptionsWorld = id;
 		referenceOptionsLoading = true;
 		referenceOptionsError = null;
 		if (!force) {
 			referenceOptions = [];
-			referenceOptionsLoaded = false;
 		}
 		try {
 			const result = await listCards(id, { limit: 100 });
@@ -69,20 +66,16 @@
 			referenceOptions = result.page.items.filter(
 				(card) => card.status === 'active' && card.worldId === id
 			);
-			referenceOptionsLoaded = true;
 		} catch (error) {
 			if (seq !== referenceOptionsSeq) return;
 			referenceOptionsError = cardErrorText(error);
-			referenceOptionsLoaded = true;
 		} finally {
 			if (seq === referenceOptionsSeq) referenceOptionsLoading = false;
 		}
 	}
 
-	$effect(() => {
-		if (!needsCardReferences || !worldId) return;
-		if (referenceOptionsWorld === worldId && referenceOptionsLoaded) return;
-		void loadReferenceOptions(worldId);
+	onMount(() => {
+		if (needsCardReferences && worldId) void loadReferenceOptions(worldId);
 	});
 
 	let blockEditorOpen = $state(false);
@@ -219,10 +212,7 @@
 			</div>
 
 			<div>
-				<label
-					for="card-template-subtype"
-					class="block text-xs font-medium text-muted-foreground"
-				>
+				<label for="card-template-subtype" class="block text-xs font-medium text-muted-foreground">
 					Default subtype
 				</label>
 				<select
@@ -351,9 +341,7 @@
 									{ 'font-mono': definition.kind === 'dateTime' }
 								]}
 								{disabled}
-								placeholder={definition.kind === 'dateTime'
-									? '2026-01-31T14:30:00Z'
-									: undefined}
+								placeholder={definition.kind === 'dateTime' ? '2026-01-31T14:30:00Z' : undefined}
 								value={propertyValue(definition.key)}
 								oninput={(event) => setPropertyValue(definition.key, event.currentTarget.value)}
 								aria-invalid={errors[errorKey] ? 'true' : undefined}

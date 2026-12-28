@@ -81,8 +81,7 @@ export function normalizeCardTemplateForm(raw: unknown): CardTemplateFormValues 
 	const properties: Record<string, string> = {};
 	if (record.properties && typeof record.properties === 'object') {
 		for (const [key, value] of Object.entries(record.properties)) {
-			properties[key] =
-				typeof value === 'string' ? value : templatePropertyValueToForm(value);
+			properties[key] = typeof value === 'string' ? value : templatePropertyValueToForm(value);
 		}
 	}
 	const contentBlocks = Array.isArray(record.contentBlocks)
@@ -262,8 +261,9 @@ export function buildCardTemplatePatch(
 function propertyKeyFromField(field: string): string | null {
 	const dotMatch = /^(?:propertyValues|properties)\.(.+)$/.exec(field);
 	if (dotMatch) return dotMatch[1];
-	const bracketMatch =
-		/^(?:propertyValues|properties)\[(?:"([^"]+)"|'([^']+)'|([^\]]+))\]$/.exec(field);
+	const bracketMatch = /^(?:propertyValues|properties)\[(?:"([^"]+)"|'([^']+)'|([^\]]+))\]$/.exec(
+		field
+	);
 	if (bracketMatch) return bracketMatch[1] ?? bracketMatch[2] ?? bracketMatch[3] ?? null;
 	return null;
 }

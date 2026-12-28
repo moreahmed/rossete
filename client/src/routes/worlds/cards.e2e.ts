@@ -13,6 +13,7 @@ import type {
 	CardPage,
 	CardPropertyDefinition,
 	CardSubtype,
+	CardTemplate,
 	CardType
 } from '#lib/api/cards.ts';
 import type { World, WorldPage } from '#lib/api/worlds.ts';
@@ -237,6 +238,12 @@ test('Cards list supports loading, pagination, filters, empty, no-match, and una
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(
 					route,
@@ -356,6 +363,12 @@ test('create form validates, keeps and restores draft, retries with one idempote
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] }, { 'x-rossete-can-create-cards': 'true' });
 			}
@@ -583,6 +596,12 @@ test('Card detail resolves references and delete confirms tombstone, survives fa
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] });
 			}
@@ -742,6 +761,12 @@ test('edit sends merge patch with ETag, preserves and restores draft across erro
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] });
 			}
@@ -929,6 +954,12 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(
 					route,
@@ -1274,6 +1305,12 @@ test('archived Card types and subtypes stay renderable and retain their classifi
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				// Default list contains only active definitions; the archived type is fetched by ID.
 				return fulfillJson(route, 200, { items: [] });
@@ -1373,6 +1410,12 @@ test('permissions hide mutation controls, detail 404 is safe, and capability fal
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(
 					route,
@@ -1491,6 +1534,12 @@ test('Card reference picker presents visible same-World Cards, retries list fail
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] });
 			}
@@ -1617,6 +1666,12 @@ test('Unavailable Card references stay safe and clearing removes only that prope
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] });
 			}
@@ -1680,4 +1735,500 @@ test('Unavailable Card references stay safe and clearing removes only that prope
 	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=updated$`));
 	expect(patchBodies[0]).toEqual({ properties: { bio: 'Keep me' } });
 	expect(patchEtags[0]).toBe('"2"');
+});
+
+test('Card template management supports type-scoped create, edit conflict recovery, view, duplicate, archive, and reactivate', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	const worldId = '10000000-1000-4000-8000-100000000010';
+	const world = makeWorld({ id: worldId, name: 'Template Types World' });
+	const heroId = '22222222-2222-4222-8222-222222222221';
+	const mentorId = '22222222-2222-4222-8222-222222222222';
+	const charTypeId = '33333333-3333-4333-8333-333333333331';
+	const speciesTypeId = '33333333-3333-4333-8333-333333333332';
+	const investigatorId = '55555555-5555-4555-8555-555555555551';
+	const retiredId = '55555555-5555-4555-8555-555555555552';
+	const blockId = '66666666-6666-4666-8666-666666666661';
+	const charType = makeCardType(worldId, {
+		id: charTypeId,
+		name: 'Character',
+		version: 2,
+		subtypes: [
+			{ id: heroId, name: 'Hero', status: 'active' },
+			{ id: mentorId, name: 'Mentor', status: 'active' }
+		],
+		propertyDefinitions: [
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false },
+			{ key: 'age', label: 'Age', kind: 'number', required: false }
+		]
+	});
+	const speciesType = makeCardType(worldId, {
+		id: speciesTypeId,
+		name: 'Species',
+		subtypes: [],
+		propertyDefinitions: [],
+		version: 1
+	});
+	const makeTemplate = (overrides: Partial<CardTemplate>): CardTemplate => ({
+		id: investigatorId,
+		worldId,
+		name: 'Investigator',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'Observant' },
+		contentBlocks: [{ id: blockId, type: 'text', data: { text: 'Old template block' } }],
+		status: 'active',
+		createdAt: '2026-01-01T12:00:00.000Z',
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		version: 1,
+		...overrides
+	});
+	let templates: CardTemplate[] = [
+		makeTemplate({}),
+		makeTemplate({
+			id: retiredId,
+			name: 'Retired',
+			subtypeId: null,
+			propertyValues: {},
+			contentBlocks: [],
+			status: 'archived',
+			version: 2
+		})
+	];
+	let createdSeq = 0;
+	let investigatorPatchAttempts = 0;
+	const postBodies: unknown[] = [];
+	const patchBodies: unknown[] = [];
+	const patchEtags: string[] = [];
+	const deleteEtags: string[] = [];
+	const templatePathPrefix = `/api/v1/worlds/${worldId}/card-templates/`;
+
+	function templateIdFrom(url: URL): string {
+		return url.pathname.slice(templatePathPrefix.length);
+	}
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [charType, speciesType] },
+					{ 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: templates },
+					{ 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'POST' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				postBodies.push(body);
+				createdSeq += 1;
+				const created = makeTemplate({
+					id: `50000000-0000-4000-8000-00000000000${createdSeq}`,
+					name: typeof body.name === 'string' ? body.name : '',
+					typeId: typeof body.typeId === 'string' ? body.typeId : '',
+					subtypeId: typeof body.subtypeId === 'string' ? body.subtypeId : null,
+					propertyValues: (body.propertyValues ?? {}) as CardTemplate['propertyValues'],
+					contentBlocks: (body.contentBlocks ?? []) as CardTemplate['contentBlocks'],
+					status: 'active',
+					version: 1
+				});
+				templates = [...templates, created];
+				return fulfillJson(route, 201, created, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname.startsWith(templatePathPrefix) &&
+				!url.pathname.endsWith('/apply')
+			) {
+				const template = templates.find((entry) => entry.id === templateIdFrom(url));
+				if (!template) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Template not found.' });
+				}
+				return fulfillJson(route, 200, template, { etag: `"${template.version}"` });
+			}
+			if (request.method() === 'PATCH' && url.pathname.startsWith(templatePathPrefix)) {
+				const id = templateIdFrom(url);
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				if (id === investigatorId && investigatorPatchAttempts === 0) {
+					investigatorPatchAttempts += 1;
+					return fulfillJson(route, 412, {
+						code: 'precondition_failed',
+						message: 'The Card template changed since it was loaded.'
+					});
+				}
+				const current = templates.find((entry) => entry.id === id);
+				if (!current) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Template not found.' });
+				}
+				const updated: CardTemplate = {
+					...current,
+					name: typeof body.name === 'string' ? body.name : current.name,
+					subtypeId:
+						body.subtypeId === null || typeof body.subtypeId === 'string'
+							? body.subtypeId
+							: current.subtypeId,
+					propertyValues:
+						body.propertyValues && typeof body.propertyValues === 'object'
+							? (body.propertyValues as CardTemplate['propertyValues'])
+							: current.propertyValues,
+					contentBlocks: Array.isArray(body.contentBlocks)
+						? (body.contentBlocks as CardTemplate['contentBlocks'])
+						: current.contentBlocks,
+					status:
+						body.status === 'active'
+							? 'active'
+							: body.status === 'archived'
+								? 'archived'
+								: current.status,
+					updatedAt: '2026-01-03T12:00:00.000Z',
+					version: current.version + 1
+				};
+				templates = templates.map((entry) => (entry.id === id ? updated : entry));
+				return fulfillJson(route, 200, updated, { etag: `"${updated.version}"` });
+			}
+			if (request.method() === 'DELETE' && url.pathname.startsWith(templatePathPrefix)) {
+				const id = templateIdFrom(url);
+				deleteEtags.push(request.headers()['if-match'] ?? '');
+				const current = templates.find((entry) => entry.id === id);
+				if (current) {
+					const archived: CardTemplate = {
+						...current,
+						status: 'archived',
+						updatedAt: '2026-01-04T12:00:00.000Z',
+						version: current.version + 1
+					};
+					templates = templates.map((entry) => (entry.id === id ? archived : entry));
+				}
+				await route.fulfill({ status: 204, body: '' });
+				return;
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/types`);
+	await expect(page.getByRole('heading', { name: 'Character', level: 3 })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Species', level: 3 })).toBeVisible();
+	const charBlock = page.locator('[aria-label="Templates for Character"]');
+	const speciesBlock = page.locator('[aria-label="Templates for Species"]');
+	await expect(charBlock.getByText('Investigator')).toBeVisible();
+	await expect(
+		speciesBlock.getByText('Species has no starter subtypes or templates yet.')
+	).toBeVisible();
+
+	await charBlock.getByRole('button', { name: 'Create a new template for Character' }).click();
+	await expect(page.getByRole('heading', { name: 'Create Card template' })).toBeVisible();
+	await page.locator('#card-template-name').fill('Archivist');
+	await page.locator('#card-template-subtype').selectOption(heroId);
+	await page.locator('#template-property-0').fill('Keeper of records');
+	await page.locator('#template-property-1').fill('32');
+	await page.getByRole('button', { name: 'Add content block' }).click();
+	const blockEditor = page.getByRole('group', { name: 'Add content block' });
+	await blockEditor.getByLabel('Text content').fill('Template block');
+	await blockEditor.getByRole('button', { name: 'Add block' }).click();
+	await page.getByRole('button', { name: 'Create Card template' }).click();
+	await expect(page.getByText('Card template "Archivist" created for Character.')).toBeVisible();
+	expect(postBodies).toHaveLength(1);
+	expect(postBodies[0]).toMatchObject({
+		name: 'Archivist',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'Keeper of records', age: 32 }
+	});
+	const createdBlocks = (postBodies[0] as { contentBlocks: unknown[] }).contentBlocks;
+	expect(createdBlocks).toHaveLength(1);
+	expect(createdBlocks[0]).toMatchObject({ type: 'text', data: { text: 'Template block' } });
+	await expect(charBlock.getByText('Archivist')).toBeVisible();
+
+	await charBlock.getByRole('button', { name: 'View template Archivist' }).click();
+	const viewDialog = page.getByRole('dialog');
+	await expect(viewDialog.getByText('Keeper of records')).toBeVisible();
+	await expect(viewDialog.getByText('Template block')).toBeVisible();
+	await viewDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+
+	await charBlock.getByRole('button', { name: 'Edit template Investigator' }).click();
+	await expect(page.getByRole('heading', { name: 'Edit Investigator' })).toBeVisible();
+	await page.locator('#template-property-0').fill('Observant lead');
+	await page.getByRole('button', { name: 'Save Card template' }).click();
+	await expect(page.getByText(/Conflict:/)).toBeVisible();
+	await expect(page.locator('#template-property-0')).toHaveValue('Observant lead');
+	await page.getByRole('button', { name: 'Keep my draft' }).click();
+	await expect(page.getByText(/Conflict:/)).toHaveCount(0);
+	await page.getByRole('button', { name: 'Save Card template' }).click();
+	await expect(page.getByText('Card template "Investigator" updated.')).toBeVisible();
+	expect(patchBodies[0]).toEqual({ propertyValues: { bio: 'Observant lead' } });
+	expect(patchEtags[0]).toBe('"1"');
+	expect(patchEtags[1]).toBe('"1"');
+
+	await charBlock.getByRole('button', { name: 'Duplicate template Investigator' }).click();
+	await expect(page.getByRole('heading', { name: 'Create Card template' })).toBeVisible();
+	await expect(page.locator('#card-template-name')).toHaveValue('Investigator (copy)');
+	await page.getByRole('button', { name: 'Create Card template' }).click();
+	await expect(
+		page.getByText('Card template "Investigator (copy)" created for Character.')
+	).toBeVisible();
+	expect(postBodies).toHaveLength(2);
+	expect(postBodies[1]).toMatchObject({
+		name: 'Investigator (copy)',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'Observant lead' }
+	});
+
+	await charBlock
+		.getByRole('button', { name: 'Archive template Investigator', exact: true })
+		.click();
+	const archiveDialog = page.getByRole('dialog');
+	await expect(archiveDialog.getByRole('heading', { name: 'Archive Card template' })).toBeVisible();
+	await archiveDialog.getByRole('button', { name: 'Archive template' }).click();
+	await expect(page.getByText(/Card template "Investigator" archived/)).toBeVisible();
+	expect(deleteEtags[0]).toBe('"2"');
+
+	const archivedSection = page.locator(
+		'section[aria-labelledby="archived-card-templates-heading"]'
+	);
+	await expect(
+		archivedSection.getByRole('heading', { name: 'Investigator', level: 3 })
+	).toBeVisible();
+	await archivedSection.getByRole('button', { name: 'Reactivate template Retired' }).click();
+	await expect(page.getByText(/Card template "Retired" reactivated/)).toBeVisible();
+	expect(patchBodies.at(-1)).toEqual({ status: 'active' });
+	expect(patchEtags.at(-1)).toBe('"2"');
+	await expect(archivedSection.getByRole('heading', { name: 'Retired', level: 3 })).toHaveCount(0);
+});
+
+test('Card creation template chooser loads independently, retries apply, initializes draft, and keeps subtype edits', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000011';
+	const world = makeWorld({ id: worldId, name: 'Template Create World' });
+	const heroId = '22222222-2222-4222-8222-222222222231';
+	const mentorId = '22222222-2222-4222-8222-222222222232';
+	const charTypeId = '33333333-3333-4333-8333-333333333341';
+	const speciesTypeId = '33333333-3333-4333-8333-333333333342';
+	const investigatorId = '55555555-5555-4555-8555-555555555561';
+	const floraId = '55555555-5555-4555-8555-555555555562';
+	const archivedId = '55555555-5555-4555-8555-555555555563';
+	const blockId = '66666666-6666-4666-8666-666666666671';
+	const newCardId = '48888888-8888-4888-8888-888888888891';
+	const charType = makeCardType(worldId, {
+		id: charTypeId,
+		name: 'Character',
+		subtypes: [
+			{ id: heroId, name: 'Hero', status: 'active' },
+			{ id: mentorId, name: 'Mentor', status: 'active' }
+		],
+		propertyDefinitions: [
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false },
+			{ key: 'age', label: 'Age', kind: 'number', required: false }
+		]
+	});
+	const speciesType = makeCardType(worldId, {
+		id: speciesTypeId,
+		name: 'Species',
+		subtypes: [],
+		propertyDefinitions: []
+	});
+	const investigatorTemplate: CardTemplate = {
+		id: investigatorId,
+		worldId,
+		name: 'Investigator',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'Observant', age: 31 },
+		contentBlocks: [{ id: blockId, type: 'text', data: { text: 'Template block' } }],
+		status: 'active',
+		createdAt: '2026-01-01T12:00:00.000Z',
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		version: 1
+	};
+	const speciesTemplate: CardTemplate = {
+		...investigatorTemplate,
+		id: floraId,
+		name: 'Flora',
+		typeId: speciesTypeId,
+		subtypeId: null,
+		propertyValues: {},
+		contentBlocks: []
+	};
+	const archivedTemplate: CardTemplate = {
+		...investigatorTemplate,
+		id: archivedId,
+		name: 'Retired Investigator',
+		status: 'archived',
+		version: 2
+	};
+	let templateListAttempts = 0;
+	let applyAttempts = 0;
+	let createdCard: Card | null = null;
+	const postBodies: Record<string, unknown>[] = [];
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(route, 200, { items: [charType, speciesType] });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				templateListAttempts += 1;
+				if (templateListAttempts === 1) {
+					return fulfillJson(route, 503, {
+						code: 'service_unavailable',
+						message: 'Template list is temporarily unavailable.'
+					});
+				}
+				return fulfillJson(route, 200, {
+					items: [investigatorTemplate, speciesTemplate, archivedTemplate]
+				});
+			}
+			if (
+				request.method() === 'POST' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates/${investigatorId}/apply`
+			) {
+				applyAttempts += 1;
+				if (applyAttempts === 1) {
+					return fulfillJson(
+						route,
+						503,
+						{
+							code: 'service_unavailable',
+							message: 'Template apply is temporarily unavailable.',
+							retryAfterSeconds: 5
+						},
+						{ 'retry-after': '5' }
+					);
+				}
+				return fulfillJson(
+					route,
+					200,
+					{
+						templateId: investigatorId,
+						templateVersion: 1,
+						typeId: charTypeId,
+						subtypeId: heroId,
+						properties: { bio: 'Observant', age: 31 },
+						contentBlocks: [{ id: blockId, type: 'text', data: { text: 'Template block' } }]
+					},
+					{ etag: '"1"' }
+				);
+			}
+			if (request.method() === 'POST' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				postBodies.push(body);
+				createdCard = makeCard(worldId, {
+					id: newCardId,
+					name: typeof body.name === 'string' ? body.name : 'Aria Draft',
+					aliases: [],
+					typeId: charTypeId,
+					subtypeId: typeof body.subtypeId === 'string' ? body.subtypeId : null,
+					properties: (body.properties ?? {}) as Card['properties'],
+					contentBlocks: (body.contentBlocks ?? []) as Card['contentBlocks'],
+					version: 1
+				});
+				return fulfillJson(route, 201, createdCard, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${newCardId}`
+			) {
+				if (!createdCard) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' });
+				}
+				return fulfillJson(route, 200, createdCard, { etag: '"1"' });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/new`);
+	await expect(page.getByRole('heading', { name: 'Create Card', level: 1 })).toBeVisible();
+	const templateAlert = page.getByRole('alert').filter({
+		hasText: 'Unable to load Card templates.'
+	});
+	await expect(templateAlert).toContainText('Template list is temporarily unavailable.');
+	expect(templateListAttempts).toBe(1);
+
+	await page.locator('#card-name').fill('Aria Draft');
+	await page.locator('#card-type').selectOption(charTypeId);
+	await templateAlert.getByRole('button', { name: 'Retry template list' }).click();
+	await expect(templateAlert).toHaveCount(0);
+
+	const chooser = page.locator('#card-template-chooser');
+	await expect(chooser.locator('option')).toHaveText(['Blank', 'Investigator — Character / Hero']);
+	await page.locator('#card-template-search').fill('no such template');
+	await expect(page.getByText('No templates match this search.')).toBeVisible();
+	await page.locator('#card-template-search').fill('invest');
+	await expect(chooser.locator('option')).toHaveCount(2);
+
+	await chooser.selectOption(investigatorId);
+	const applyAlert = page.getByRole('alert').filter({
+		hasText: 'Template could not be applied.'
+	});
+	await expect(applyAlert).toContainText('Template apply is temporarily unavailable.');
+	await expect(applyAlert).toContainText('Your Card draft is unchanged.');
+	await expect(page.locator('#card-name')).toHaveValue('Aria Draft');
+	await expect(page.locator('#card-type')).toHaveValue(charTypeId);
+	await expect(page.locator('#card-subtype')).toHaveValue('');
+	await expect(page.locator('#card-property-0')).toHaveValue('');
+	expect(postBodies).toHaveLength(0);
+
+	await applyAlert.getByRole('button', { name: 'Retry apply' }).click();
+	await expect(page.getByText('Template "Investigator" applied to this Card draft.')).toBeVisible();
+	await expect(page.locator('#card-type')).toHaveValue(charTypeId);
+	await expect(page.locator('#card-subtype')).toHaveValue(heroId);
+	await expect(page.locator('#card-property-0')).toHaveValue('Observant');
+	await expect(page.locator('#card-property-1')).toHaveValue('31');
+	await expect(page.getByText('Template block')).toBeVisible();
+	expect(postBodies).toHaveLength(0);
+
+	await page.locator('#card-subtype').selectOption(mentorId);
+	await page.locator('#card-property-0').fill('Edited bio');
+	await page.getByRole('button', { name: 'Create Card', exact: true }).click();
+	await expect(page).toHaveURL(
+		new RegExp(`/worlds/${worldId}/cards/${newCardId}\\?notice=created$`)
+	);
+	await expect(page.getByRole('heading', { name: 'Aria Draft', level: 1 })).toBeVisible();
+	expect(postBodies).toHaveLength(1);
+	expect(postBodies[0]).toMatchObject({
+		name: 'Aria Draft',
+		typeId: charTypeId,
+		subtypeId: mentorId,
+		properties: { bio: 'Edited bio', age: 31 }
+	});
+	const submittedBlocks = postBodies[0].contentBlocks as {
+		type: string;
+		data: Record<string, unknown>;
+	}[];
+	expect(submittedBlocks).toHaveLength(1);
+	expect(submittedBlocks[0]).toMatchObject({ type: 'text', data: { text: 'Template block' } });
 });
