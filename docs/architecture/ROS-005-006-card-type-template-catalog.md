@@ -26,7 +26,7 @@ Proposed - implementation-ready design, subject to backlog reconciliation
 
 New Worlds need useful starting classifications and reusable creation choices instead of an empty type configuration. The catalog supplied for this feature provides eight broadly usable Card types and a list of templates/subtypes for each type, while preserving the requirement that World data remain customizable.
 
-The starter catalog must not become an immutable global library. It must be copied into each World, then managed as normal World-owned Card types and reusable templates.
+The starter catalog is a platform-managed system catalog. System templates are globally owned and immutable; they are not copied into individual Worlds. World-specific custom templates remain separately owned and editable within their World.
 
 ## Catalog
 
@@ -377,3 +377,84 @@ All errors use the shared `{ code, message, fieldErrors? }` envelope.
 - Existing Cards remain unchanged when a template changes.
 - A failed World-create transaction leaves no partial catalog.
 - New and existing World mutations are authorized, audited, ETag-safe, and free of cross-World references.
+
+ 
+## Superseding architecture decision: global system templates and World custom templates
+
+This section supersedes the earlier proposal in this document that catalog templates are copied into each World or become editable World-owned definitions.
+
+### Ownership and visibility
+
+Rossete has two template scopes:
+
+1. **System templates**
+   - Owned by the platform, stored once, and centrally curated.
+   - Immutable to all World users, including World owners and administrators.
+   - Globally available to every World, including Worlds created before the templates were introduced.
+   - Never copied or seeded into a World as part of World creation or migration.
+   - Have stable platform template IDs, stable `typeKey`/`subtypeKey` references, and a published version.
+   - Platform publication/versioning is an operational release concern, not a World-user CRUD API.
+
+2. **World custom templates**
+   - Owned by exactly one World and managed under that World's authorization rules.
+   - Can be created from scratch, edited, duplicated, archived, and reactivated by authorized World members.
+   - May be typed (reference a World-specific type/subtype) or untyped (`typeId=null`, `subtypeId=null`).
+   - Remain independent snapshots even if their source system template changes in a later platform release.
+
+System templates are not editable in place. A user who wants to customize one must explicitly **Duplicate to this World**. The result is a new World-owned custom template, which can then be edited independently.
+
+### Type resolution
+
+System templates must not store World UUIDs. A typed system template stores stable platform `typeKey` and optional `subtypeKey` values. The target World exposes corresponding type definitions through stable keys. Applying or duplicating a typed system template resolves those keys to the target World's type/subtype IDs at request time.
+
+- If the target World has no active matching type or subtype, return a conflict with a clear resolution path; do not silently create a type, fall back to another type, or apply partial properties.
+- Untyped system templates use null type and subtype keys and resolve to `typeId=null` and `subtypeId=null`.
+- A system template's property seed values must validate against the resolved type's current property definitions.
+- Custom templates use World-local UUID references and cannot cross World boundaries.
+
+### Applying and duplicating
+
+Applying either source returns a normalized Card draft; it does not create a Card. The user may edit the draft before submitting it to ROS-004 Card creation.
+
+- Applying a system template resolves its stable keys against the selected World and returns World-local type/subtype IDs.
+- Applying a custom template resolves its World-local type/subtype IDs.
+- Duplicating a system template creates a new custom template snapshot in the selected World. The duplicate records source provenance (system template ID and source version) for attribution only; it is not a live link and receives its own custom-template ID/version.
+- Later system template releases do not mutate existing Cards, existing custom duplicates, or already-created drafts.
+- Template application never mutates the template or a Card.
+
+### Untyped template support
+
+Both system and custom templates may be untyped. An untyped template has null type and subtype and an empty property-value object, but may seed a name, aliases where supported by the creation draft, and content blocks. Applying it produces an untyped Card draft. This allows users to create Cards without first creating a World-specific type.
+
+### World creation and migration
+
+World creation must not copy system templates. Existing Worlds immediately see the current published system template catalog through the global read API; no World migration or backfill is required to expose new system templates. World custom templates remain untouched.
+
+### API and contract ownership
+
+The authoritative contract is [ROS-006-card-templates.yaml](../contracts/openapi/ROS-006-card-templates.yaml).
+
+- `GET /system/card-templates` lists immutable platform templates.
+- `POST /system/card-templates/{templateId}/apply?worldId=...` resolves a system template for a target World and returns a draft.
+- `GET/POST /worlds/{worldId}/card-templates` list and manage World-owned custom templates.
+- A custom-template create request may include `sourceSystemTemplateId` to create an independent duplicate.
+- `POST /worlds/{worldId}/card-templates/{templateId}/apply` applies a custom template.
+- There are no system-template update, archive, or delete endpoints exposed to World users.
+
+### Frontend behavior
+
+- Show system and World templates together in the template chooser, clearly labeled by source.
+- System templates are selectable but have no edit/archive controls.
+- World custom templates expose actions according to World capabilities.
+- Offer **Duplicate to this World** on system templates. Open the duplicate in the custom-template editor only after the server confirms creation.
+- Make typed and untyped choices explicit. An untyped template can be applied without a type selection.
+- Preserve draft values on type-resolution conflicts, validation errors, and network failures.
+
+### Backend responsibilities
+
+- Keep system catalog data in platform-owned storage or a versioned package; never add a World foreign key to system template records.
+- Enforce immutability at the API and persistence boundary for World callers.
+- Resolve stable type/subtype keys to World-local IDs inside the target World.
+- Validate property values and content-block schemas at apply and duplicate time.
+- Persist provenance for duplicates without coupling their lifecycle to the source.
+- Return consistent template source/version metadata in apply results and audit custom-template duplication.
