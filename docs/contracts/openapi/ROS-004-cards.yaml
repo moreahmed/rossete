@@ -368,10 +368,13 @@ components:
     CardType:
       type: object
       additionalProperties: false
-      required: [id, worldId, name, subtypes, propertyDefinitions, status, version]
+      required: [id, worldId, systemKey, name, subtypes, propertyDefinitions, status, version]
       properties:
         id: { type: string, format: uuid }
         worldId: { type: string, format: uuid }
+        systemKey:
+          type: [string, 'null']
+          description: Immutable platform key for a built-in system type; null for a World-created custom type.
         name: { type: string }
         subtypes:
           type: array
