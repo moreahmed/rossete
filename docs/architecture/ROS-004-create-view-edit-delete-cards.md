@@ -80,8 +80,8 @@ All operations require an authenticated active account. The server derives World
 | `parentDocumentId` | UUID/null | Optional placement in the World document hierarchy |
 | `name` | string | Required, trimmed, 1–200 characters |
 | `aliases` | string[] | Trimmed, non-empty, unique within this Card, bounded count and length |
-| `typeId` | UUID | Active Card type in the same World |
-| `subtypeId` | UUID/null | Subtype belonging to `typeId`, if selected |
+| `typeId` | UUID/null | Active Card type in the same World; null for a first-class untyped Card |
+| `subtypeId` | UUID/null | Subtype belonging to `typeId`, if selected; must be null when typeId is null |
 | `coverImage` | object/null | Media asset ID and validated crop/rotation; binary data is not stored here |
 | `properties` | object | Values validated against the Card type's property definitions |
 | `contentBlocks` | object[] | Ordered registered block records; unknown block types are rejected |
@@ -91,9 +91,9 @@ All operations require an authenticated active account. The server derives World
 | `deletedAt` | timestamp/null | Set on soft deletion |
 | `version` | integer | Monotonically increasing resource version |
 
-`properties` supports the SRS value categories: text, number, date/time, boolean, select/options, and same-World Card references. Type definitions establish property keys, labels, value kinds, and validation rules. Server validation rejects unknown property keys, incompatible value kinds, invalid options, and cross-World references.
+`properties` supports the SRS value categories: text, number, date/time, boolean, select/options, and same-World Card references. For an untyped Card, `properties` is an empty object; its name, aliases, cover image, parent document, and content blocks remain fully supported. Type definitions establish property keys, labels, value kinds, and validation rules. Server validation rejects unknown property keys, incompatible value kinds, invalid options, and cross-World references.
 
-`coverImage` is a reference to an existing media asset. The API validates that the asset is available to the caller and belongs to the same World. Crop and rotation values are bounded and normalized. Uploading or changing the binary asset is not part of this API.
+`coverImage` is a reference to an existing media asset. The API validates that the asset is available to the caller and belongs to the same World. Crop and rotation values are bounded and normalized. Uploading or changing the binary asset is not part of this API. The frontend must provide a **Choose cover image** action that opens the media picker; users browse/search/preview assets available in the World or upload an image from that flow, then select it and preview/crop/rotate it. The client passes the selected asset's ID internally; users must never copy or type a media ID. The picker consumes the media subsystem's authoritative API and permission rules. No media endpoint is invented in ROS-004 because a media OpenAPI contract was not present in the inspected contract set.
 
 Each content block is identified and ordered, contains a registered `type` and its type-specific `data`, and may contain media or Card references. The block registry owns accepted data shapes. Blocks cannot contain executable markup or bypass media/document authorization. Collaborative block editing and its synchronization protocol remain in the document subsystem.
 
@@ -147,9 +147,9 @@ Add a Cards collection and detail/editor surfaces within the active World. The r
 ### Core flows
 
 1. **Browse:** show authorized Cards, query by name/alias, filter by type and parent document, and page results.
-2. **Create:** choose a type/subtype, enter a name and aliases, set an optional cover asset, fill typed properties, add supported content blocks, and optionally choose a parent document.
-3. **View:** present the canonical Card details, cover image, properties, blocks, and links to referenced Cards.
-4. **Edit:** edit fields through a local draft; save using the latest ETag. Keep content blocks in their document-owned editor/sync flow.
+2. **Create:** choose a type/subtype or explicitly choose **No type**, enter a name and aliases, choose an optional cover image through the media picker, fill typed properties only when a type is selected, add supported content blocks, and optionally choose a parent document. Untyped Cards are not forced to create or select a type.
+3. **View:** present the canonical Card details, cover image, properties (none for untyped Cards), blocks, and links to referenced Cards. The type display clearly indicates when a Card is untyped.
+4. **Edit:** edit fields through a local draft; save using the latest ETag. Changing a typed Card to untyped requires explicit confirmation and explicit clearing of typed properties; never discard them silently. Keep content blocks in their document-owned editor/sync flow. Cover-image selection/replacement/removal uses the same picker and preview flow as creation.
 5. **Delete:** explain that the Card will be removed from normal views while existing references are retained; require explicit confirmation.
 6. **Configure types:** authorized World owners/admins can create and edit types, subtypes, and property definitions, or archive an unused type.
 
@@ -191,7 +191,9 @@ The UI may optimistically update cached list presentation only when it can roll 
 ### Validation and limits
 
 - Trim the required name and aliases; enforce documented length/count limits.
-- Require an active type and valid subtype in the same World.
+- If `typeId` is null, require `subtypeId` null and `properties` empty; the Card remains a valid first-class untyped Card.
+- If `typeId` is non-null, require an active type and valid subtype in the same World.
+- Converting a typed Card to untyped requires an explicit atomic patch setting `typeId=null`, `subtypeId=null`, and `properties={}` when typed properties exist. Reject conversion that would discard properties implicitly.
 - Validate property keys, value types, required values, and select options against the active type definition.
 - Validate references and parent/media assets belong to the same World and are accessible to the caller.
 - Validate block types and payloads against the registry; reject unsupported or malformed blocks with field-path errors.
@@ -254,3 +256,34 @@ All failures use the shared error envelope and actionable safe messages. The cli
 - Invalid properties, blocks, and aliases return field errors without discarding user input.
 - Card-type changes do not silently invalidate or rewrite existing Card values.
 - Backend/frontend tests and OpenAPI validation pass.
+
+
+## Superseding decisions: untyped Cards and cover-image selection
+
+These decisions supersede any earlier wording in this document that implies every Card must have a type or that users directly supply a media ID.
+
+### First-class untyped Cards
+
+A Card may be typed or untyped:
+
+- **Typed:** non-null `typeId`; optional `subtypeId`; properties validated against the selected type's definitions.
+- **Untyped:** `typeId=null`, `subtypeId=null`, and `properties={}`; name, aliases, parent document, cover image, and content blocks remain available.
+- Blank creation supports both choices. No World-specific type must be created merely to create a Card.
+- Untyped Cards participate in ordinary Card list/search/read/update/delete and reference behavior. Type-filtered lists exclude untyped Cards unless the caller explicitly requests them through a future filter extension.
+
+Converting typed to untyped is a destructive schema transition only with explicit user intent. The update must atomically set typeId and subtypeId to null and explicitly clear non-empty properties with `properties={}`; otherwise return a conflict/validation error and preserve the existing Card unchanged. Do not silently retain values that no longer have definitions or silently drop them.
+
+### Cover image picker
+
+The Card editor presents a media picker rather than a raw media-ID field:
+
+1. Open **Choose cover image**.
+2. Browse or search media available to the active World and preview candidates.
+3. Upload a new image from the same flow when authorized.
+4. Select an image and preview it on the Card.
+5. Adjust crop and rotation, then confirm; removal is an explicit action.
+6. Persist only the selected media asset ID plus crop/rotation in the Card API.
+
+The backend remains responsible for World ownership, availability, permissions, supported image media type, and deleted/unavailable asset handling. The frontend handles loading, empty gallery, upload progress/failure, preview, unsupported file, authorization, and retry states. A deleted or inaccessible asset must render as unavailable and cannot be silently substituted.
+
+The media gallery/upload API is owned by the media subsystem. The inspected repository contract set does not currently provide its OpenAPI contract; the frontend/backend agents must integrate with that authoritative contract when available rather than inventing duplicate media endpoints in ROS-004.
