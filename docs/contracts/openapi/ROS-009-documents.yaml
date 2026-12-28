@@ -1,14 +1,18 @@
 openapi: 3.1.0
 info:
   title: Rossete Document Hierarchy API
-  version: 1.0.0
-  description: World-scoped document and folder hierarchy contract for ROS-009.
+  version: 1.1.0
+  description: >-
+    World-scoped document and folder hierarchy contract for ROS-009.
+    This API owns hierarchy metadata and lifecycle only. Document body,
+    content blocks, and collaborative editing are owned by ROS-010.
 servers:
   - url: /api/v1
 security:
   - bearerAuth: []
 tags:
   - name: Documents
+    description: World-scoped document and folder hierarchy.
 paths:
   /worlds/{worldId}/documents/tree:
     parameters:
@@ -20,15 +24,16 @@ paths:
       parameters:
         - name: maxDepth
           in: query
-          description: Maximum hierarchy depth to include; defaults to the complete accessible tree up to the server limit.
-          schema: { type: integer, minimum: 1, maximum: 20 }
+          description: Maximum number of node levels to include, from 1 through 20.
+          schema: { type: integer, minimum: 1, maximum: 20, default: 20 }
       responses:
         '200':
-          description: Accessible active hierarchy
+          description: Accessible active hierarchy, in stable sibling order.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentTree'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
@@ -38,22 +43,24 @@ paths:
     get:
       tags: [Documents]
       operationId: listDocuments
-      summary: List accessible active documents and folders
+      summary: List accessible documents and folders
       parameters:
         - name: query
           in: query
+          description: Case-insensitive name search.
           schema: { type: string, maxLength: 200 }
         - name: parentId
           in: query
-          description: Filter to direct children of this node; omit for all accessible active nodes.
-          schema: { type: string, format: uuid }
+          description: Return direct children of this node. Omit to list all accessible nodes.
+          schema:
+            type: [string, 'null']
+            format: uuid
         - name: kind
           in: query
-          schema:
-            type: string
-            enum: [document, folder]
+          schema: { $ref: '#/components/schemas/DocumentKind' }
         - name: includeArchived
           in: query
+          description: Include archived nodes only when the caller has archive-view permission.
           schema: { type: boolean, default: false }
         - name: cursor
           in: query
@@ -63,19 +70,22 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
       responses:
         '200':
-          description: Stable page of accessible nodes
+          description: Stable page of accessible nodes, ordered by parent, position, and ID.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DocumentNodePage'
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
     post:
       tags: [Documents]
       operationId: createDocumentNode
       summary: Create a document or folder in a World
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -84,7 +94,7 @@ paths:
               $ref: '#/components/schemas/CreateDocumentNodeRequest'
       responses:
         '201':
-          description: Document or folder created
+          description: Document or folder created.
           headers:
             ETag:
               $ref: '#/components/headers/ETag'
@@ -111,7 +121,7 @@ paths:
       summary: Get a visible document or folder
       responses:
         '200':
-          description: Canonical node representation
+          description: Canonical node representation.
           headers:
             ETag:
               $ref: '#/components/headers/ETag'
@@ -125,7 +135,7 @@ paths:
     patch:
       tags: [Documents]
       operationId: updateDocumentNode
-      summary: Rename or reorder a document or folder
+      summary: Rename or reorder a document or folder within its current parent
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -136,7 +146,7 @@ paths:
               $ref: '#/components/schemas/UpdateDocumentNodeRequest'
       responses:
         '200':
-          description: Node updated
+          description: Node updated.
           headers:
             ETag:
               $ref: '#/components/headers/ETag'
@@ -161,7 +171,7 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       responses:
         '204':
-          description: Node/subtree archived; repeated authorized archive is idempotent
+          description: Node/subtree archived; repeated authorized archive is idempotent.
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -176,7 +186,7 @@ paths:
     post:
       tags: [Documents]
       operationId: moveDocumentNode
-      summary: Move a node under a same-World parent
+      summary: Move a node under a same-World parent and set its sibling position
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -187,7 +197,7 @@ paths:
               $ref: '#/components/schemas/MoveDocumentNodeRequest'
       responses:
         '200':
-          description: Node moved and sibling positions normalized
+          description: Node moved and sibling positions normalized.
           headers:
             ETag:
               $ref: '#/components/headers/ETag'
@@ -222,7 +232,7 @@ paths:
               $ref: '#/components/schemas/RestoreDocumentNodeRequest'
       responses:
         '200':
-          description: Node/subtree restored
+          description: Node/subtree restored.
           headers:
             ETag:
               $ref: '#/components/headers/ETag'
@@ -257,16 +267,22 @@ components:
     IfMatch:
       name: If-Match
       in: header
+      required: true
+      description: Strong ETag from the latest representation of the node being mutated.
+      schema: { type: string, minLength: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
       required: false
-      schema: { type: string }
-      description: Resource ETag. Mutations reject missing or stale preconditions.
+      description: Optional client-generated UUID used to deduplicate retried node creation.
+      schema: { type: string, format: uuid }
   headers:
     ETag:
-      description: Resource version for optimistic concurrency
+      description: Strong resource version ETag used for optimistic concurrency.
       schema: { type: string }
     Location:
-      description: Canonical URL of the created resource
-      schema: { type: string }
+      description: Canonical URL of the created node.
+      schema: { type: string, format: uri-reference }
   schemas:
     DocumentKind:
       type: string
@@ -285,6 +301,7 @@ components:
         - parentId
         - position
         - status
+        - archiveOperationId
         - createdBy
         - updatedBy
         - createdAt
@@ -296,45 +313,64 @@ components:
         worldId: { type: string, format: uuid }
         kind: { $ref: '#/components/schemas/DocumentKind' }
         name: { type: string, minLength: 1, maxLength: 200 }
-        parentId: { type: string, format: uuid, nullable: true }
+        parentId:
+          type: [string, 'null']
+          format: uuid
         position: { type: integer, minimum: 0 }
         status: { $ref: '#/components/schemas/DocumentStatus' }
+        archiveOperationId:
+          type: [string, 'null']
+          format: uuid
+          description: Shared operation ID for nodes archived together by a folder-subtree archive.
         createdBy: { type: string, format: uuid }
         updatedBy: { type: string, format: uuid }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-        archivedAt: { type: string, format: date-time, nullable: true }
+        archivedAt:
+          type: [string, 'null']
+          format: date-time
         version: { type: integer, minimum: 1 }
     DocumentTreeNode:
-      allOf:
-        - $ref: '#/components/schemas/DocumentNode'
-        - type: object
-          additionalProperties: false
-          required: [children]
-          properties:
-            children:
-              type: array
-              items:
-                $ref: '#/components/schemas/DocumentTreeNode'
+      type: object
+      additionalProperties: false
+      required: [id, worldId, kind, name, parentId, position, status, children]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/DocumentKind' }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        parentId:
+          type: [string, 'null']
+          format: uuid
+        position: { type: integer, minimum: 0 }
+        status: { $ref: '#/components/schemas/DocumentStatus' }
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentTreeNode'
     DocumentTree:
       type: object
       additionalProperties: false
-      required: [roots]
+      required: [roots, truncated]
       properties:
         roots:
           type: array
           items:
             $ref: '#/components/schemas/DocumentTreeNode'
+        truncated:
+          type: boolean
+          description: True when maxDepth or a server safety limit omitted deeper descendants.
     DocumentNodePage:
       type: object
       additionalProperties: false
-      required: [items]
+      required: [items, nextCursor]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/DocumentNode'
-        nextCursor: { type: string, nullable: true }
+        nextCursor:
+          type: [string, 'null']
     CreateDocumentNodeRequest:
       type: object
       additionalProperties: false
@@ -342,12 +378,19 @@ components:
       properties:
         kind: { $ref: '#/components/schemas/DocumentKind' }
         name: { type: string, minLength: 1, maxLength: 200 }
-        parentId: { type: string, format: uuid, nullable: true }
-        position: { type: integer, minimum: 0, nullable: true }
+        parentId:
+          type: [string, 'null']
+          format: uuid
+          default: null
+        position:
+          type: integer
+          minimum: 0
+          description: Optional insertion index among active siblings; omitted appends to the sibling set.
     UpdateDocumentNodeRequest:
       type: object
       additionalProperties: false
       minProperties: 1
+      description: Merge-patch for name and sibling position only. Move uses the dedicated move operation.
       properties:
         name: { type: string, minLength: 1, maxLength: 200 }
         position: { type: integer, minimum: 0 }
@@ -356,8 +399,14 @@ components:
       additionalProperties: false
       required: [parentId]
       properties:
-        parentId: { type: string, format: uuid, nullable: true }
-        position: { type: integer, minimum: 0, nullable: true }
+        parentId:
+          type: [string, 'null']
+          format: uuid
+          description: Null moves the node to the World root.
+        position:
+          type: integer
+          minimum: 0
+          description: Optional insertion index; omitted appends to the destination sibling set.
     RestoreDocumentNodeRequest:
       type: object
       additionalProperties: false
@@ -365,7 +414,7 @@ components:
         restoreAsRoot:
           type: boolean
           default: false
-          description: Allows a document or folder to regain an active root placement when its original parent cannot be restored.
+          description: Explicitly restore the selected node as a World root if its original parent is not active.
     ErrorEnvelope:
       type: object
       additionalProperties: false
@@ -379,56 +428,49 @@ components:
             type: array
             items: { type: string }
         retryAfterSeconds: { type: integer, minimum: 0 }
-    PreconditionRequiredError:
-      allOf:
-        - $ref: '#/components/schemas/ErrorEnvelope'
-        - type: object
-          required: [code]
-          properties:
-            code: { type: string, enum: [PRECONDITION_REQUIRED] }
   responses:
     BadRequest:
-      description: Malformed request
+      description: Malformed request, invalid UUID, or invalid query parameter.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Unauthorized:
-      description: Missing or inactive authentication
+      description: Missing authentication or inactive account.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Forbidden:
-      description: Caller lacks the required capability
+      description: Caller lacks the required World, parent, node, or descendant capability.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     NotFound:
-      description: Resource missing or not visible
+      description: Resource missing, cross-World, or not visible to caller.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: Lifecycle or duplicate-name conflict
+      description: Duplicate active sibling name, invalid lifecycle transition, or unavailable restore parent.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Unprocessable:
-      description: Field, hierarchy, depth, or cycle validation failure
+      description: Invalid name, position, hierarchy depth, cycle, or parent kind.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     PreconditionFailed:
-      description: Stale ETag
+      description: If-Match does not match the current node version.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     PreconditionRequired:
-      description: Missing If-Match
+      description: If-Match is required for mutation.
       content:
         application/json:
-          schema: { $ref: '#/components/schemas/PreconditionRequiredError' }
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Unavailable:
-      description: Dependency or database unavailable
+      description: Database or authorization dependency temporarily unavailable.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
