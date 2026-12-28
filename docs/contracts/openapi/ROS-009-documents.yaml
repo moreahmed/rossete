@@ -1,0 +1,434 @@
+openapi: 3.1.0
+info:
+  title: Rossete Document Hierarchy API
+  version: 1.0.0
+  description: World-scoped document and folder hierarchy contract for ROS-009.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Documents
+paths:
+  /worlds/{worldId}/documents/tree:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Documents]
+      operationId: getDocumentTree
+      summary: Get the accessible active document hierarchy
+      parameters:
+        - name: maxDepth
+          in: query
+          description: Maximum hierarchy depth to include; defaults to the complete accessible tree up to the server limit.
+          schema: { type: integer, minimum: 1, maximum: 20 }
+      responses:
+        '200':
+          description: Accessible active hierarchy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentTree'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List accessible active documents and folders
+      parameters:
+        - name: query
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: parentId
+          in: query
+          description: Filter to direct children of this node; omit for all accessible active nodes.
+          schema: { type: string, format: uuid }
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [document, folder]
+        - name: includeArchived
+          in: query
+          schema: { type: boolean, default: false }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+      responses:
+        '200':
+          description: Stable page of accessible nodes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNodePage'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Documents]
+      operationId: createDocumentNode
+      summary: Create a document or folder in a World
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentNodeRequest'
+      responses:
+        '201':
+          description: Document or folder created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents/{documentId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Documents]
+      operationId: getDocumentNode
+      summary: Get a visible document or folder
+      responses:
+        '200':
+          description: Canonical node representation
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNode'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Documents]
+      operationId: updateDocumentNode
+      summary: Rename or reorder a document or folder
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentNodeRequest'
+      responses:
+        '200':
+          description: Node updated
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Documents]
+      operationId: archiveDocumentNode
+      summary: Archive a document or folder subtree
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Node/subtree archived; repeated authorized archive is idempotent
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents/{documentId}/move:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Documents]
+      operationId: moveDocumentNode
+      summary: Move a node under a same-World parent
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoveDocumentNodeRequest'
+      responses:
+        '200':
+          description: Node moved and sibling positions normalized
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents/{documentId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Documents]
+      operationId: restoreDocumentNode
+      summary: Restore an archived node or folder subtree
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreDocumentNodeRequest'
+      responses:
+        '200':
+          description: Node/subtree restored
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentNode'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema: { type: string }
+      description: Resource ETag. Mutations reject missing or stale preconditions.
+  headers:
+    ETag:
+      description: Resource version for optimistic concurrency
+      schema: { type: string }
+    Location:
+      description: Canonical URL of the created resource
+      schema: { type: string }
+  schemas:
+    DocumentKind:
+      type: string
+      enum: [document, folder]
+    DocumentStatus:
+      type: string
+      enum: [active, archived]
+    DocumentNode:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - worldId
+        - kind
+        - name
+        - parentId
+        - position
+        - status
+        - createdBy
+        - updatedBy
+        - createdAt
+        - updatedAt
+        - archivedAt
+        - version
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/DocumentKind' }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        parentId: { type: string, format: uuid, nullable: true }
+        position: { type: integer, minimum: 0 }
+        status: { $ref: '#/components/schemas/DocumentStatus' }
+        createdBy: { type: string, format: uuid }
+        updatedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        archivedAt: { type: string, format: date-time, nullable: true }
+        version: { type: integer, minimum: 1 }
+    DocumentTreeNode:
+      allOf:
+        - $ref: '#/components/schemas/DocumentNode'
+        - type: object
+          additionalProperties: false
+          required: [children]
+          properties:
+            children:
+              type: array
+              items:
+                $ref: '#/components/schemas/DocumentTreeNode'
+    DocumentTree:
+      type: object
+      additionalProperties: false
+      required: [roots]
+      properties:
+        roots:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentTreeNode'
+    DocumentNodePage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentNode'
+        nextCursor: { type: string, nullable: true }
+    CreateDocumentNodeRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, name]
+      properties:
+        kind: { $ref: '#/components/schemas/DocumentKind' }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        parentId: { type: string, format: uuid, nullable: true }
+        position: { type: integer, minimum: 0, nullable: true }
+    UpdateDocumentNodeRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        position: { type: integer, minimum: 0 }
+    MoveDocumentNodeRequest:
+      type: object
+      additionalProperties: false
+      required: [parentId]
+      properties:
+        parentId: { type: string, format: uuid, nullable: true }
+        position: { type: integer, minimum: 0, nullable: true }
+    RestoreDocumentNodeRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        restoreAsRoot:
+          type: boolean
+          default: false
+          description: Allows a document or folder to regain an active root placement when its original parent cannot be restored.
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+    PreconditionRequiredError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorEnvelope'
+        - type: object
+          required: [code]
+          properties:
+            code: { type: string, enum: [PRECONDITION_REQUIRED] }
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unauthorized:
+      description: Missing or inactive authentication
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Caller lacks the required capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Resource missing or not visible
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Lifecycle or duplicate-name conflict
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unprocessable:
+      description: Field, hierarchy, depth, or cycle validation failure
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PreconditionFailed:
+      description: Stale ETag
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PreconditionRequired:
+      description: Missing If-Match
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PreconditionRequiredError' }
+    Unavailable:
+      description: Dependency or database unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
