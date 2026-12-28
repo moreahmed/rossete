@@ -2,17 +2,19 @@
 
 ## Status
 
-Proposed - implementation-ready design, subject to backlog reconciliation
+Proposed — implementation-ready design; aligned with the current product backlog and SRS
 
 ## Source
 
 - Backlog ID: ROS-009
-- User story and acceptance criteria: supplied in the feature request
-- SRS: [§5.2 Organization and Sections, §14.1 Global Navigation, FR-009](../../Rossete_Software_Requirements_Specification.md)
-- Dependency: [ROS-002 - Create and manage Worlds](./ROS-002-create-and-manage-worlds.md)
-- API contract: [ROS-009-documents.yaml](../contracts/openapi/ROS-009-documents.yaml)
+- ClickUp task: [ROS-009 — Create and organize documents and folders](https://app.clickup.com/t/124ebdj9kxe)
+- Backlog: ROS-009, Epic C — Documents, Sections, and Content Blocks; priority P0.
+- SRS: [§3 Main System Structure, §5 Document Sections and Content Blocks, §5.2 Organization and Sections, §14.1 Global Navigation, §16.3 Archive, FR-009](../../Rossete_Software_Requirements_Specification.md)
+- Dependency: [ROS-002 — Create and manage Worlds](./ROS-002-create-and-manage-worlds.md), completed in the Rossete workspace.
+- Downstream consumers include ROS-010 (content blocks), ROS-017 (contextual AI), ROS-024 (Canvas), ROS-026 (Tables), ROS-027 (built-in tools), ROS-029/030 (Quill), ROS-035 (Wiki), ROS-042/043 (collaboration and document sharing), ROS-050/051 (workspace and search), and ROS-053–056 (sync, revisions, archive, import/export).
+- API contract: [ROS-009-documents.yaml](../contracts/openapi/ROS-009-documents.yaml).
 
-**Backlog discovery limitation:** The ClickUp MCP connector was unavailable in this session, so the Rossete workspace task, parent/subtasks, dependencies, comments, and related discussions could not be inspected. This design uses the supplied acceptance criteria and repository SRS. Reconcile it with the approved task before implementation.
+The current ClickUp task description contains generic capability-level acceptance criteria. The more specific behavior below is reconciled against the approved product-backlog entry and SRS. Task comments and discussion threads could not be fully inspected because the ClickUp daily MCP limit was reached; no unobserved discussion is treated as an architectural decision.
 
 ## Problem
 
@@ -48,7 +50,7 @@ Creators need one authoritative World-scoped hierarchy for documents and organiz
 2. **Documents and folders share one canonical tree model.** A `DocumentNode` with `kind=document|folder` avoids parallel ID spaces and duplicate move/navigation behavior. Documents may contain child nodes; folders are organizational containers.
 3. **IDs are stable and names are not identifiers.** A rename or move does not rewrite links or references. URLs and cross-content links use the node ID.
 4. **Folders and documents are archived, not erased.** Removal changes the node to `archived` and retains IDs, names, parent, children, and content references. Archiving a folder archives its descendant subtree. New writes cannot use archived nodes.
-5. **Restore is explicit and safe.** Restoring a document restores that node. Restoring a folder restores the folder and only descendants that were archived by the same operation. An ancestor that is separately archived remains a boundary until it is restored too.
+5. **Restore is explicit and safe.** Restoring a document restores that node. Restoring a folder restores the folder and only descendants archived by that same operation. If the original parent is no longer active, restoration fails with `409` unless the caller explicitly sets `restoreAsRoot=true`; that choice restores the selected node at the World root and does not silently relocate descendants. A separately archived ancestor remains a boundary until restored.
 6. **One parent and an ordered sibling position are authoritative.** PostgreSQL stores `parentId` and a bounded integer `position`. Each node has at most one parent. Positions are not gaps or externally supplied free-form values; the server normalizes sibling ordering.
 7. **Hierarchy depth is bounded.** The initial implementation allows at most 20 levels including the root. The server rejects deeper moves and reports a field-level hierarchy error.
 8. **The server owns hierarchy integrity.** The client may maintain a local tree optimistically, but it cannot bypass cycle checks, depth limits, permissions, or stale versions.
@@ -94,10 +96,10 @@ The server resolves World membership and effective document permissions from per
 
 Folder permissions:
 
-- A folder can carry an explicit ACL. It also establishes the default effective policy for newly created descendants.
-- A descendant may narrow or explicitly override inherited permissions where the permission model supports it.
+- ROS-009 does not introduce a new ACL model. It consumes the existing World membership, role-capability, and document-sharing/permission services (ROS-041 and ROS-043).
+- A folder's effective permissions are resolved using the existing permission service. Any inheritance or explicit document override must follow that service's canonical rules; this feature must not invent a parallel policy store.
 - Listing a folder never leaks child names or IDs to a caller who lacks effective read permission on those children.
-- Archiving or moving a folder requires authorization on the folder and destination. It must not bypass write restrictions on descendants. The operation is rejected if the caller is not allowed to archive/move any protected descendant.
+- Archiving or moving a folder requires authorization on the folder, destination, and every affected descendant. The operation is rejected atomically if any protected descendant cannot be moved or archived by the caller.
 
 ## Data model
 
@@ -184,7 +186,7 @@ Folders and documents use the same fields. Folder content is represented by chil
 - A stale or missing `If-Match` returns `412` or `428`. Sibling normalization must not overwrite an unrelated stale node.
 - Archive and restore are versioned lifecycle operations. A repeated authorized archive of an already-archived node returns `204` without incrementing the version.
 - Archive of a document only archives that document. Archive of a folder archives the folder and all active descendants in one operation and stores the same archive-operation ID on those nodes.
-- Restore of a document restores it only if its parent is active or the caller explicitly restores it as a root. Restoring a folder restores nodes archived by that same operation. If the original parent is active or missing no user fallback is attempted.
+- Restore of a document restores it only if its original parent is active, unless the request explicitly sets `restoreAsRoot=true`. Restoring a folder restores only nodes archived by that same operation. If the original parent is archived or missing and root restoration was not explicitly requested, return `409` with no partial changes.
 - Parent content and audit mutations commit atomically. The API never reports partial hierarchy changes.
 - Audit entries include actor, World ID, node ID, action, old/new parent, changed fields, operation ID for subtree actions, timestamp, and correlation ID. They do not include document content or credentials.
 
@@ -267,7 +269,7 @@ All failures use the shared error envelope and preserve UI drafts. A partial mov
 ## Acceptance-criteria mapping
 
 - **World/workspace context:** every route is scoped by `worldId`, and the sidebar operates on the currently selected World.
-- **Create, view, update, removal:** create/list/get/rename/move/reorder/archive/restore flows are defined for documents and folders.
+- **Create, view, update, removal:** create/list/get/rename/move/reorder/archive/restore flows are defined for documents and folders. Document body and block editing remain with ROS-010; this feature owns hierarchy metadata only.
 - **Persistence and reuse:** canonical node IDs are retained across rename and move; Cards, tools, and published content refer to stable IDs, not hierarchy paths.
 - **Membership, document permission, role:** active account, World membership, effective node/parent permissions, and role capabilities are enforced on every operation.
 - **Empty, invalid, unavailable, error:** all UI states preserve drafts and distinguish successful server state from pending or failed operations.
