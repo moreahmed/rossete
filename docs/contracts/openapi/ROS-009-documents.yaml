@@ -1,11 +1,14 @@
 openapi: 3.1.0
 info:
   title: Rossete Document Hierarchy API
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     World-scoped document and folder hierarchy contract for ROS-009.
     This API owns hierarchy metadata and lifecycle only. Document body,
     content blocks, and collaborative editing are owned by ROS-010.
+    Every node belongs to exactly one World. A document or folder may contain
+    either kind of child. Parent, sibling order, archive subtree membership,
+    authorization filtering, and optimistic concurrency are server-owned.
 servers:
   - url: /api/v1
 security:
@@ -44,6 +47,10 @@ paths:
       tags: [Documents]
       operationId: listDocuments
       summary: List accessible documents and folders
+      description: >-
+        Omitting parentId lists all accessible nodes. Use rootOnly=true to
+        list only root nodes. parentId and rootOnly=true are mutually exclusive.
+        A supplied parentId lists only its direct children.
       parameters:
         - name: query
           in: query
@@ -55,6 +62,10 @@ paths:
           schema:
             type: [string, 'null']
             format: uuid
+        - name: rootOnly
+          in: query
+          description: When true, return only World-root nodes. Mutually exclusive with parentId.
+          schema: { type: boolean, default: false }
         - name: kind
           in: query
           schema: { $ref: '#/components/schemas/DocumentKind' }
@@ -79,6 +90,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
         '503': { $ref: '#/components/responses/Unavailable' }
     post:
       tags: [Documents]
@@ -119,6 +131,9 @@ paths:
       tags: [Documents]
       operationId: getDocumentNode
       summary: Get a visible document or folder
+      description: >-
+        Returns active nodes and archived nodes only when the caller has
+        archive-view permission. Inaccessible and cross-World IDs return 404.
       responses:
         '200':
           description: Canonical node representation.
@@ -136,6 +151,11 @@ paths:
       tags: [Documents]
       operationId: updateDocumentNode
       summary: Rename or reorder a document or folder within its current parent
+      description: >-
+        position is the zero-based insertion index in the active sibling set.
+        The server normalizes all affected sibling positions atomically.
+        Mutations are serialized against the sibling set; stale node ETags
+        return 412 and do not partially reorder siblings.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -167,6 +187,12 @@ paths:
       tags: [Documents]
       operationId: archiveDocumentNode
       summary: Archive a document or folder subtree
+      description: >-
+        Archiving a document affects only that node. Archiving a folder affects
+        the folder and all active descendants in one transaction, assigning a
+        shared archiveOperationId. Descendants already archived independently
+        are not reassigned to this operation. No content or references are
+        deleted.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       responses:
@@ -187,6 +213,12 @@ paths:
       tags: [Documents]
       operationId: moveDocumentNode
       summary: Move a node under a same-World parent and set its sibling position
+      description: >-
+        parentId may identify any active document or folder in the same World,
+        or null for the World root. The server rejects self/descendant targets,
+        depth greater than 20, duplicate active sibling names, and moves for
+        which any affected descendant cannot be authorized. Source and
+        destination sibling sets are updated atomically.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -222,6 +254,14 @@ paths:
       tags: [Documents]
       operationId: restoreDocumentNode
       summary: Restore an archived node or folder subtree
+      description: >-
+        Restoring a document restores only that node. Restoring a folder
+        restores the folder and descendants archived by the same
+        archiveOperationId; independently archived descendants remain
+        archived. If the original parent is unavailable, restoreAsRoot=true
+        restores only the selected node at the World root; descendants retain
+        their archived state unless they belong to the folder's archive operation
+        and can be restored consistently.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -245,6 +285,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
         '503': { $ref: '#/components/responses/Unavailable' }
 components:
@@ -274,7 +315,11 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Optional client-generated UUID used to deduplicate retried node creation.
+      description: >-
+        Optional client-generated UUID used to deduplicate retried node creation.
+        Scoped to authenticated account, World, and operation. Reusing a key
+        with a different normalized request returns 409. A replay returns the
+        original status, Location, ETag, and response body during the retention window.
       schema: { type: string, format: uuid }
   headers:
     ETag:
@@ -351,7 +396,7 @@ components:
     DocumentTree:
       type: object
       additionalProperties: false
-      required: [roots, truncated]
+      required: [roots, truncated, maxDepth]
       properties:
         roots:
           type: array
@@ -360,6 +405,11 @@ components:
         truncated:
           type: boolean
           description: True when maxDepth or a server safety limit omitted deeper descendants.
+        maxDepth:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: Effective depth limit applied to this response.
     DocumentNodePage:
       type: object
       additionalProperties: false
@@ -390,7 +440,10 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
-      description: Merge-patch for name and sibling position only. Move uses the dedicated move operation.
+      description: >-
+        Merge-patch for name and sibling position only. Move uses the dedicated
+        move operation. position is a zero-based insertion index among active
+        siblings; server normalization and duplicate-name checks are atomic.
       properties:
         name: { type: string, minLength: 1, maxLength: 200 }
         position: { type: integer, minimum: 0 }
@@ -450,12 +503,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Conflict:
-      description: Duplicate active sibling name, invalid lifecycle transition, or unavailable restore parent.
+      description: Duplicate active sibling name, idempotency-key payload mismatch, invalid lifecycle transition, concurrent sibling-set mutation, or unavailable restore parent.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Unprocessable:
-      description: Invalid name, position, hierarchy depth, cycle, or parent kind.
+      description: Invalid name, position, hierarchy depth, cycle, parent/child constraint, mutually exclusive list filters, or invalid archive state.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
