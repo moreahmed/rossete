@@ -137,7 +137,9 @@ No path or name column is stored as canonical location. Ancestor paths are resol
 
 ## API contract
 
-The contract is [ROS-009-documents.yaml](../contracts/openapi/ROS-009-documents.yaml). All routes use `/api/v1`, bearer authentication, `/worlds/{worldId}` scope, and the shared `{ code, message, fieldErrors? }` error envelope.
+The contract is [ROS-009-documents.yaml](../contracts/openapi/ROS-009-documents.yaml). All routes use `/api/v1`, bearer authentication, `/worlds/{worldId}` scope, and the shared `{ code, message, fieldErrors? }` error envelope. The OpenAPI contract is authoritative for request/response schemas and status codes; this document records the domain behavior and implementation constraints.
+
+List semantics are explicit: omitting `parentId` lists all accessible nodes, `rootOnly=true` lists only root nodes, and a UUID `parentId` lists direct children. `parentId` and `rootOnly=true` cannot be combined. This avoids relying on a nullable query parameter to represent a root selection, which is not reliably expressible by HTTP query strings.
 
 | Method | Path | Behavior |
 |---|---|---|
@@ -176,17 +178,17 @@ Folders and documents use the same fields. Folder content is represented by chil
 
 ### Contract and consistency rules
 
-- Create validates `kind`, name, parent, and initial position. The operation creates the node and audit record atomically and returns `201`, `Location`, and `ETag`.
+- Create validates `kind`, name, parent, and initial position. The operation creates the node and audit record atomically and returns `201`, `Location`, and `ETag`. Optional `Idempotency-Key` values are scoped to account, World, and operation; replaying the same key and same normalized request returns the original result, while reusing it with a different request returns `409`.
 - Name validation is `1–200` characters after trimming. Blank names and names that duplicate an active sibling case-insensitively return `422` or `409` as appropriate.
-- List responses are stable and do not leak inaccessible nodes. Recommended ordering is `parentId`, `position`, `id`.
-- Tree reads include only active or authorized archived nodes and preserve each node's canonical ID, not a name-derived path.
-- `PATCH` is merge-patch for `name` and `position` only. `id`, `worldId`, `kind`, `status`, timestamps, and `version` are immutable.
+- List responses are stable and do not leak inaccessible nodes. Ordering is `parentId`, `position`, `id`; pagination cursors are opaque and bound to the World, filters, and ordering snapshot. Omitting `parentId` lists all accessible nodes; `rootOnly=true` selects roots; a UUID `parentId` selects direct children.
+- Tree reads include only active nodes and preserve each node's canonical ID, not a name-derived path. Archived nodes are retrieved through the list endpoint with `includeArchived=true` or by ID when the caller has archive-view permission. The tree response reports the effective `maxDepth` and whether descendants were truncated. Authorization filtering must not expose inaccessible child names, IDs, counts, or the existence of hidden branches.
+- `PATCH` is merge-patch for `name` and `position` only. `position` is a zero-based insertion index in the active sibling set; the server normalizes sibling positions atomically. `id`, `worldId`, `kind`, `status`, timestamps, and `version` are immutable.
 - `POST .../move` atomically updates parent, position, and the node version. It returns the canonical node and `ETag`.
-- Moving or archiving a folder requires a transaction that validates every descendant because protected descendants block the operation.
-- A stale or missing `If-Match` returns `412` or `428`. Sibling normalization must not overwrite an unrelated stale node.
+- Moving or archiving a folder requires a transaction that validates every affected descendant because protected descendants block the operation. A folder archive assigns one `archiveOperationId` to the folder and active descendants archived by that operation; already archived descendants retain their original archive provenance.
+- A stale or missing `If-Match` returns `412` or `428`. Sibling-set mutations must be serialized or protected by a sibling-set revision/lock so concurrent create, move, and reorder operations cannot produce duplicate positions or overwrite a concurrent reorder. A conflict returns `409` or `412` without partial changes.
 - Archive and restore are versioned lifecycle operations. A repeated authorized archive of an already-archived node returns `204` without incrementing the version.
 - Archive of a document only archives that document. Archive of a folder archives the folder and all active descendants in one operation and stores the same archive-operation ID on those nodes.
-- Restore of a document restores it only if its original parent is active, unless the request explicitly sets `restoreAsRoot=true`. Restoring a folder restores only nodes archived by that same operation. If the original parent is archived or missing and root restoration was not explicitly requested, return `409` with no partial changes.
+- Restore of a document restores it only if its original parent is active, unless the request explicitly sets `restoreAsRoot=true`. Restoring a folder restores the folder and descendants archived by that same operation; independently archived descendants remain archived. If the original parent is archived or missing and root restoration was not explicitly requested, return `409` with no partial changes. When `restoreAsRoot=true`, only the selected node is detached to the World root; descendants are not silently reparented.
 - Parent content and audit mutations commit atomically. The API never reports partial hierarchy changes.
 - Audit entries include actor, World ID, node ID, action, old/new parent, changed fields, operation ID for subtree actions, timestamp, and correlation ID. They do not include document content or credentials.
 
@@ -246,9 +248,9 @@ The UI may optimistically reorder a sibling only when the operation has a rollba
 - Reject document/folder cycles.
 - Reject depth greater than 20.
 - Reject unknown fields and immutable-field changes.
-- Normalize sibling positions into a contiguous stable range after create, move, and reorder.
+- Normalize sibling positions into a contiguous zero-based range after create, move, and reorder. Serialize mutations per affected sibling set (or use an equivalent optimistic sibling-set revision) to prevent races.
 - Reject moves that would change protected descendants without the required authorization.
-- Reject duplicate active names within a sibling set; archive names remain reserved only while active.
+- Reject duplicate active names case-insensitively within a sibling set; archived names do not reserve the active name. Enforce this check after normalization on create, rename, and move.
 
 ## Error states
 
