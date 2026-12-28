@@ -1,0 +1,428 @@
+openapi: 3.1.0
+info:
+  title: Rossete Card Templates API
+  version: 1.0.0
+  description: >-
+    World-scoped reusable Card template management contract for ROS-006.
+    Templates snapshot initial Card fields and never become authoritative after
+    a Card is created. Applying a template returns a normalized draft for the
+    canonical Card creation endpoint and does not create a Card.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Card templates
+paths:
+  /worlds/{worldId}/card-templates:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Card templates]
+      operationId: listCardTemplates
+      summary: List World-scoped Card templates
+      parameters:
+        - name: typeId
+          in: query
+          schema: { type: string, format: uuid }
+          description: Optional Card type filter. Invalid UUIDs return 400.
+        - name: includeArchived
+          in: query
+          schema: { type: boolean, default: false }
+          description: >-
+            When true and the caller can manage Card types, include archived
+            templates. Ignored for callers without management capability.
+      responses:
+        '200':
+          description: Active templates visible to the caller; managers may include archived templates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardTemplateList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Card templates]
+      operationId: createCardTemplate
+      summary: Create a reusable Card template within an active Card type
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCardTemplateRequest'
+      responses:
+        '201':
+          description: Card template created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardTemplate'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/card-templates/{templateId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TemplateId'
+    get:
+      tags: [Card templates]
+      operationId: getCardTemplate
+      summary: View one Card template
+      description: >-
+        Active templates are visible to callers with World access. Archived
+        templates are visible only to callers with Card-type/template
+        management capability; other callers receive 404.
+      responses:
+        '200':
+          description: Canonical Card template representation
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardTemplate'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Card templates]
+      operationId: updateCardTemplate
+      summary: Update a Card template or reactivate it
+      description: >-
+        Strict merge-patch. Omitted fields remain unchanged. Setting status to
+        active reactivates an archived template; archived templates cannot be
+        edited until reactivated. Archiving uses DELETE.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/UpdateCardTemplateRequest'
+      responses:
+        '200':
+          description: Updated Card template
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardTemplate'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Card templates]
+      operationId: archiveCardTemplate
+      summary: Archive a Card template without affecting Cards or subtypes
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: >-
+            Card template archived and retained historically. Repeated archives
+            are idempotent and do not emit new audits or events.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/card-templates/{templateId}/apply:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TemplateId'
+    post:
+      tags: [Card templates]
+      operationId: applyCardTemplate
+      summary: Resolve a template into a normalized Card creation draft
+      description: >-
+        Revalidates the active template, Card type, subtype, property values,
+        and content blocks against current server state. Returns draft seed data
+        only; it does not create a Card or emit mutation events. The client
+        submits the draft to POST /worlds/{worldId}/cards, which revalidates all
+        values.
+      responses:
+        '200':
+          description: Normalized Card draft seed; no Card has been created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardTemplateApplyResult'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TemplateId:
+      name: templateId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag from the latest template representation.
+      schema: { type: string }
+  headers:
+    ETag:
+      description: Resource version for optimistic concurrency.
+      schema: { type: string }
+    Location:
+      description: Canonical path of the created template.
+      schema: { type: string }
+  schemas:
+    CardTemplateStatus:
+      type: string
+      enum: [active, archived]
+    CardReference:
+      type: object
+      additionalProperties: false
+      required: [cardId]
+      properties:
+        cardId: { type: string, format: uuid }
+    CardPropertyValue:
+      description: Value shape depends on the referenced Card type property definition.
+      oneOf:
+        - type: string
+        - type: number
+        - type: boolean
+        - $ref: '#/components/schemas/CardReference'
+    ContentBlock:
+      type: object
+      required: [id, type, data]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        data:
+          type: object
+          description: Validated against the registered block schema for `type`.
+          additionalProperties: true
+    CardTemplate:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - worldId
+        - name
+        - typeId
+        - subtypeId
+        - propertyValues
+        - contentBlocks
+        - status
+        - createdAt
+        - updatedAt
+        - version
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        typeId: { type: string, format: uuid }
+        subtypeId: { type: [string, 'null'], format: uuid }
+        propertyValues:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+        contentBlocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+        status:
+          $ref: '#/components/schemas/CardTemplateStatus'
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        version: { type: integer, minimum: 1 }
+    CreateCardTemplateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, typeId]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        typeId:
+          type: string
+          format: uuid
+          description: Must be an active Card type in the same World.
+        subtypeId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional active subtype belonging to typeId.
+        propertyValues:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+          description: Validated against the Card type property definitions through ROS-007.
+        contentBlocks:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+          description: Validated against the ROS-004 registered block contract.
+    UpdateCardTemplateRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: >-
+        Merge-patch. Omitted fields remain unchanged. subtypeId and
+        propertyValues are replaced as complete values when present. Setting
+        subtypeId to null clears the subtype.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        status:
+          type: string
+          enum: [active]
+          description: Set to active to reactivate an archived template; archiving uses DELETE.
+        subtypeId:
+          type: [string, 'null']
+          format: uuid
+          description: An active subtype belonging to the template's typeId, or null.
+        propertyValues:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+        contentBlocks:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+    CardTemplateApplyResult:
+      type: object
+      additionalProperties: false
+      required:
+        - templateId
+        - templateVersion
+        - typeId
+        - subtypeId
+        - properties
+        - contentBlocks
+      properties:
+        templateId: { type: string, format: uuid }
+        templateVersion: { type: integer, minimum: 1 }
+        typeId: { type: string, format: uuid }
+        subtypeId: { type: [string, 'null'], format: uuid }
+        properties:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CardPropertyValue'
+        contentBlocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentBlock'
+    CardTemplateList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CardTemplate'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds:
+          type: integer
+          minimum: 0
+          description: Seconds to wait before retrying a temporarily unavailable operation.
+  responses:
+    BadRequest:
+      description: Invalid request syntax, query parameter, or unknown/immutable field
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks the required World template or Card creation capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: World, template, type, or subtype missing or not visible to caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: >-
+        Duplicate active template name, unavailable type/subtype state, or
+        invalid lifecycle transition (for example applying or editing an
+        archived template)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current template version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates template, property, or content-block rules
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Card store or a required dependency is temporarily unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

@@ -417,6 +417,9 @@ test('create form validates, keeps and restores draft, retries with one idempote
 			) {
 				return fulfillJson(route, 200, rivalCard, { etag: '"1"' });
 			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				return fulfillJson(route, 200, cardPage([rivalCard]), { etag: '"1"' });
+			}
 			return route.continue();
 		}
 	);
@@ -441,9 +444,10 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	await page.locator('#card-property-1').fill('2026-01-31T14:30:00Z');
 	await page.locator('#card-property-2').selectOption('true');
 	await page.locator('#card-property-3').selectOption('Mage');
-	await page.locator('#card-property-4').fill(rivalId);
+	await page.locator('#card-property-4').selectOption(rivalId);
+	await expect(page.locator('#card-property-4 option:checked')).toHaveText('Rival Name');
+	await expect(page.getByText('Selected Card: Rival Name')).toBeVisible();
 	await page.locator('#card-property-5').fill('Long bio');
-
 	// Block validation retains editor state and shows an actionable error.
 	await page.getByRole('button', { name: 'Add content block' }).click();
 	const blockEditor = page.getByRole('group', { name: 'Add content block' });
@@ -491,6 +495,8 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	await expect(page.getByText(/Draft restored from this browser/)).toBeVisible();
 	await expect(page.locator('#card-name')).toHaveValue('Ember');
 	await expect(page.locator('#card-alias-1')).toHaveValue('Ashborn');
+	await expect(page.locator('#card-property-4')).toHaveValue(rivalId);
+	await expect(page.locator('#card-property-4 option:checked')).toHaveText('Rival Name');
 	await expect(page.locator('#card-property-5')).toHaveValue('Long bio');
 	await expect(page.getByText('Block 2 · Card reference')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Retry create' })).toBeVisible();
@@ -1445,4 +1451,233 @@ test('permissions hide mutation controls, detail 404 is safe, and capability fal
 			'You can view active Card types, but only World owners or administrators with Card-type management permission can create, edit, archive, or reactivate them.'
 		)
 	).toBeVisible();
+});
+
+test('Card reference picker presents visible same-World Cards, retries list failures, stores only cardId, and resolves canonical names', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000008';
+	const world = makeWorld({ id: worldId, name: 'Card Reference Picker World' });
+	const type = makeCardType(worldId, {
+		propertyDefinitions: [{ key: 'rival', label: 'Rival', kind: 'cardReference', required: false }]
+	});
+	const heroAId = '7a000001-0000-4000-8000-000000000001';
+	const heroBId = '7a000002-0000-4000-8000-000000000002';
+	const newCardId = '7b000001-0000-4000-8000-000000000001';
+	const heroA = makeCard(worldId, {
+		id: heroAId,
+		name: 'Visible Hero',
+		aliases: [],
+		subtypeId: null,
+		properties: {}
+	});
+	const heroB = makeCard(worldId, {
+		id: heroBId,
+		name: 'Visible Ally',
+		aliases: [],
+		subtypeId: null,
+		properties: {}
+	});
+	let listAttempts = 0;
+	let excludeAllyFromList = false;
+	let createdCard: Card | null = null;
+	const postBodies: Record<string, unknown>[] = [];
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(route, 200, { items: [type] });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				listAttempts += 1;
+				if (listAttempts === 1) {
+					return fulfillJson(route, 503, {
+						code: 'service_unavailable',
+						message: 'Card list is temporarily unavailable.'
+					});
+				}
+				return fulfillJson(route, 200, cardPage(excludeAllyFromList ? [heroA] : [heroA, heroB]));
+			}
+			if (request.method() === 'POST' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				const postBody = request.postDataJSON() as Record<string, unknown>;
+				postBodies.push(postBody);
+				createdCard = makeCard(worldId, {
+					id: newCardId,
+					name: typeof postBody.name === 'string' ? postBody.name : 'Picker Tester',
+					aliases: [],
+					typeId: type.id,
+					subtypeId: null,
+					properties: (postBody.properties ?? {}) as Card['properties'],
+					contentBlocks: [],
+					version: 1
+				});
+				return fulfillJson(route, 201, createdCard, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${newCardId}`
+			) {
+				if (!createdCard) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' });
+				}
+				return fulfillJson(route, 200, createdCard, {
+					etag: `"${createdCard.version}"`,
+					'x-rossete-can-update-cards': 'true'
+				});
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${heroAId}`
+			) {
+				return fulfillJson(route, 200, heroA, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${heroBId}`
+			) {
+				return fulfillJson(route, 200, heroB, { etag: '"1"' });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/new`);
+	await page.locator('#card-name').fill('Picker Tester');
+	await page.locator('#card-type').selectOption(type.id);
+
+	const listAlert = page.getByRole('alert').filter({
+		hasText: 'Unable to load visible same-World Cards.'
+	});
+	await expect(listAlert).toContainText('Card list is temporarily unavailable.');
+	await expect(page.locator('#card-property-0')).toHaveValue('');
+	expect(listAttempts).toBe(1);
+
+	await listAlert.getByRole('button', { name: 'Retry Card list' }).click();
+	await page.locator('#card-property-0').selectOption(heroBId);
+	await expect(page.locator('#card-property-0 option')).toHaveCount(3);
+	const optionLabels = (await page.locator('#card-property-0 option').allTextContents()).map(
+		(label) => label.trim()
+	);
+	expect(optionLabels).toEqual(['Not set', 'Visible Hero', 'Visible Ally']);
+	await expect(page.locator('#card-property-0 option:checked')).toHaveText('Visible Ally');
+	await expect(page.getByText('Selected Card: Visible Ally')).toBeVisible();
+
+	await page.getByRole('button', { name: 'Create Card' }).click();
+	await expect(page).toHaveURL(
+		new RegExp(`/worlds/${worldId}/cards/${newCardId}\\?notice=created$`)
+	);
+	expect(postBodies).toHaveLength(1);
+	expect(postBodies[0]?.properties).toEqual({ rival: { cardId: heroBId } });
+	await expect(page.getByRole('link', { name: 'Visible Ally' })).toBeVisible();
+
+	excludeAllyFromList = true;
+	await page.goto(`/worlds/${worldId}/cards/${newCardId}/edit`);
+	await expect(page.getByRole('heading', { name: 'Edit Picker Tester', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-property-0')).toHaveValue(heroBId);
+	await expect(page.locator('#card-property-0 option:checked')).toHaveText('Visible Ally');
+	await expect(page.getByText('Selected Card: Visible Ally')).toBeVisible();
+});
+
+test('Unavailable Card references stay safe and clearing removes only that property', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000009';
+	const world = makeWorld({ id: worldId, name: 'Unavailable Reference World' });
+	const type = makeCardType(worldId, {
+		propertyDefinitions: [
+			{ key: 'rival', label: 'Rival', kind: 'cardReference', required: false },
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false }
+		]
+	});
+	const cardId = '7b000002-0000-4000-8000-000000000002';
+	const hiddenRefId = '7a000005-0000-4000-8000-000000000005';
+	let currentCard = makeCard(worldId, {
+		id: cardId,
+		name: 'Secret Keeper',
+		aliases: [],
+		typeId: type.id,
+		subtypeId: null,
+		properties: { rival: { cardId: hiddenRefId }, bio: 'Keep me' },
+		version: 2
+	});
+	const patchBodies: unknown[] = [];
+	const patchEtags: string[] = [];
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(route, 200, { items: [type] });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				return fulfillJson(route, 200, cardPage([]));
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${hiddenRefId}`
+			) {
+				return fulfillJson(route, 403, {
+					code: 'forbidden',
+					message: 'Restricted target name must not leak.'
+				});
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				return fulfillJson(route, 200, currentCard, {
+					etag: `"${currentCard.version}"`,
+					'x-rossete-can-update-cards': 'true',
+					'x-rossete-can-delete-cards': 'true'
+				});
+			}
+			if (
+				request.method() === 'PATCH' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				currentCard = {
+					...currentCard,
+					properties: (body.properties ?? currentCard.properties) as Card['properties'],
+					version: currentCard.version + 1
+				};
+				return fulfillJson(route, 200, currentCard, { etag: `"${currentCard.version}"` });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/${cardId}/edit`);
+	await expect(page.getByRole('heading', { name: 'Edit Secret Keeper', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-property-0')).toHaveValue(hiddenRefId);
+	await expect(page.locator('#card-property-0 option:checked')).toHaveText(
+		'Unavailable Card reference (permission restricted)'
+	);
+	await expect(
+		page.getByText(
+			'Current reference is unavailable (permission restricted). Choose another Card or Not set.'
+		)
+	).toBeVisible();
+	await expect(page.getByText('Restricted target name must not leak.')).toHaveCount(0);
+	await expect(page.locator('#card-property-0')).not.toContainText('Secret Hidden Target');
+
+	await page.locator('#card-property-0').selectOption('');
+	await expect(page.locator('#card-property-0 option:checked')).toHaveText('Not set');
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=updated$`));
+	expect(patchBodies[0]).toEqual({ properties: { bio: 'Keep me' } });
+	expect(patchEtags[0]).toBe('"2"');
 });

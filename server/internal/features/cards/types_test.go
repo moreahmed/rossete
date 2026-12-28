@@ -1,6 +1,7 @@
 package cards
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -573,6 +574,53 @@ func TestHTTPCardTypeArchivedNameReuseAndReactivationConflict(t *testing.T) {
 	if subtypeByID(t, final, oldSubtype.ID).Status != CardSubtypeStatusActive ||
 		subtypeByID(t, final, newSubtype.ID).Status != CardSubtypeStatusArchived {
 		t.Fatalf("unexpected final subtype state: %+v", final.Subtypes)
+	}
+}
+
+func TestHTTPCardTypeUpdatePreservesHistoricalCardProperties(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	card := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Archival","typeId":%q,"properties":{"title":"Keep"}}`, cardType.ID,
+	), nil)
+	stored, err := f.repo.GetCard(context.Background(), cardWorldID, card.ID)
+	if err != nil {
+		t.Fatalf("get seeded card: %v", err)
+	}
+	stored.Properties["legacy"] = "old"
+	f.repo.SeedCard(stored)
+
+	// A historical unknown value does not block compatible definition updates.
+	rec := f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/card-types/"+cardType.ID, "admin",
+		`{"propertyDefinitions":[
+			{"key":"title","label":"Title","kind":"text","required":true},
+			{"key":"power","label":"Power","kind":"number","required":false},
+			{"key":"born","label":"Born","kind":"dateTime","required":false},
+			{"key":"alive","label":"Alive","kind":"boolean","required":false},
+			{"key":"tier","label":"Tier","kind":"option","required":false,"options":["S","A"]},
+			{"key":"mentor","label":"Mentor","kind":"cardReference","required":false},
+			{"key":"extra","label":"Extra","kind":"text","required":false}
+		]}`, map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("compatible definition update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "viewer", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("historical card get status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	got := decodeCard(t, rec)
+	if got.Properties["legacy"] != "old" || got.Properties["title"] != "Keep" || got.Version != 1 {
+		t.Fatalf("historical values changed after definition update: %+v", got)
+	}
+
+	// Removing a definition still used by a Card remains a conflict.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/card-types/"+cardType.ID, "admin",
+		`{"propertyDefinitions":[
+			{"key":"power","label":"Power","kind":"number","required":false},
+			{"key":"extra","label":"Extra","kind":"text","required":false}
+		]}`, map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("removing used definition status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

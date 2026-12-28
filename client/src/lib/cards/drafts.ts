@@ -10,6 +10,7 @@ export interface CardDraftRecord<T> {
 	pending?: boolean;
 	idempotencyKey?: string;
 	baseEtag?: string | null;
+	templateId?: string | null;
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -136,4 +137,12 @@ export function cardTypeCreateDraftKey(worldId: string): string {
 
 export function cardTypeEditDraftKey(worldId: string, typeId: string): string {
 	return `card-types:${worldId}:type:${typeId}`;
+}
+
+export function cardTemplateCreateDraftKey(worldId: string, typeId: string): string {
+	return `card-templates:${worldId}:create:${typeId}`;
+}
+
+export function cardTemplateEditDraftKey(worldId: string, templateId: string): string {
+	return `card-templates:${worldId}:template:${templateId}`;
 }

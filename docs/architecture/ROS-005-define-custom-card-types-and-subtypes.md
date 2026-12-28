@@ -35,7 +35,8 @@ Each World needs its own vocabulary for classifying Cards. Creators must be able
 - Card CRUD, property value entry, Card search, and Card content blocks (ROS-004).
 - Reusable Card templates and AI-assisted Guided Templates (separate template capability; SRS §4.3 and FR-007).
 - Multi-level subtype trees; a subtype belongs to exactly one type.
-- Cross-World/global type libraries, built-in types, type import/export, and type sharing.
+- Cross-World/global type libraries, type import/export, and type sharing.
+- Treating the starter catalog as immutable global definitions. The starter catalog is copied into each World and becomes editable World-owned content.
 - Bulk reassignment or transformation of existing Cards after a type-definition change.
 - Permanent deletion or reuse of archived identifiers.
 

@@ -168,6 +168,16 @@ func validateCardTypeName(name string) string {
 	return ""
 }
 
+func validateCardTemplateName(name string) string {
+	if name == "" {
+		return "Name is required."
+	}
+	if utf8.RuneCountInString(name) > maxTypeNameLength {
+		return fmt.Sprintf("Name must be at most %d characters.", maxTypeNameLength)
+	}
+	return ""
+}
+
 func validateSubtypeNames(subtypes []CardSubtype) []FieldError {
 	fields := make([]FieldError, 0)
 	seen := make(map[string]int, len(subtypes))

@@ -5,6 +5,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
+	"rossete/internal/features/cards/catalogseed"
 )
 
 // ListFilter is the repository-level World query.
@@ -18,7 +21,7 @@ type ListFilter struct {
 // Repository is the persistence contract for the World aggregate.
 // Mutations accept an audit entry and must persist it in the same transaction.
 type Repository interface {
-	CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry) error
+	CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry, catalog catalogseed.Catalog) error
 	Get(ctx context.Context, id string) (World, error)
 	GetMembership(ctx context.Context, worldID, accountID string) (Membership, error)
 	List(ctx context.Context, filter ListFilter) ([]World, error)
@@ -32,14 +35,37 @@ type MemoryRepository struct {
 	mu          sync.RWMutex
 	worlds      map[string]World
 	memberships map[string]map[string]Membership
+	catalogs    map[string]catalogseed.Catalog
+	catalogHook CatalogSeedHook
 	audit       []AuditEntry
 }
+
+// CatalogSeedHook lets in-memory test wiring mirror catalog rows into a
+// separate Card repository (production uses one PostgreSQL transaction).
+type CatalogSeedHook func(worldID string, catalog catalogseed.Catalog, actorID, correlationID string, occurredAt time.Time) error
 
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
 		worlds:      make(map[string]World),
 		memberships: make(map[string]map[string]Membership),
+		catalogs:    make(map[string]catalogseed.Catalog),
 	}
+}
+
+// SetCatalogSeedHook registers an optional in-memory sink invoked when a World
+// is created. It is intended for tests that combine separate repositories.
+func (r *MemoryRepository) SetCatalogSeedHook(hook CatalogSeedHook) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.catalogHook = hook
+}
+
+// CatalogSeed returns the catalog seeded for a World in the memory repository.
+func (r *MemoryRepository) CatalogSeed(worldID string) (catalogseed.Catalog, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	catalog, ok := r.catalogs[normalizeID(worldID)]
+	return catalog, ok
 }
 
 // Seed inserts a World without producing audit entries or events.
@@ -76,12 +102,17 @@ func (r *MemoryRepository) seedMembershipLocked(membership Membership) {
 	r.memberships[worldID][accountID] = membership
 }
 
-func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership Membership, audit AuditEntry) error {
+func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership Membership, audit AuditEntry, catalog catalogseed.Catalog) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := normalizeID(world.ID)
 	if _, exists := r.worlds[id]; exists {
 		return ErrWorldExists
+	}
+	if r.catalogHook != nil {
+		if err := r.catalogHook(id, catalog, audit.ActorID, audit.CorrelationID, audit.OccurredAt); err != nil {
+			return err
+		}
 	}
 	stored := cloneWorld(world)
 	stored.ID = id
@@ -94,6 +125,7 @@ func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership
 	}
 	r.worlds[id] = stored
 	r.seedMembershipLocked(ownership)
+	r.catalogs[id] = catalog
 	r.audit = append(r.audit, cloneAudit(audit))
 	return nil
 }

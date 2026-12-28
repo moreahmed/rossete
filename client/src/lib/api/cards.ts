@@ -58,6 +58,69 @@ export interface ListCardTypesParams {
 	includeArchived?: boolean;
 }
 
+export type CardTemplateStatus = 'active' | 'archived';
+
+export interface CardTemplate {
+	id: string;
+	worldId: string;
+	name: string;
+	typeId: string;
+	subtypeId: string | null;
+	propertyValues: Record<string, CardPropertyValue>;
+	contentBlocks: ContentBlock[];
+	status: CardTemplateStatus;
+	createdAt: string;
+	updatedAt: string;
+	version: number;
+}
+
+export interface CreateCardTemplateRequest {
+	name: string;
+	typeId: string;
+	subtypeId?: string | null;
+	propertyValues?: Record<string, CardPropertyValue>;
+	contentBlocks?: ContentBlock[];
+}
+
+export interface UpdateCardTemplateRequest {
+	name?: string;
+	status?: 'active';
+	subtypeId?: string | null;
+	propertyValues?: Record<string, CardPropertyValue>;
+	contentBlocks?: ContentBlock[];
+}
+
+export interface ListCardTemplatesParams {
+	typeId?: string;
+	includeArchived?: boolean;
+}
+
+export interface CardTemplateResult {
+	template: CardTemplate;
+	etag: string | null;
+	capabilities: CardCapabilities;
+}
+
+export interface CardTemplateListResult {
+	items: CardTemplate[];
+	capabilities: CardCapabilities;
+}
+
+export interface CardTemplateApplyResult {
+	templateId: string;
+	templateVersion: number;
+	typeId: string;
+	subtypeId: string | null;
+	properties: Record<string, CardPropertyValue>;
+	contentBlocks: ContentBlock[];
+}
+
+export interface CardTemplateApplyResponse {
+	apply: CardTemplateApplyResult;
+	etag: string | null;
+	capabilities: CardCapabilities;
+}
+
 export interface CardReference {
 	cardId: string;
 }
@@ -320,12 +383,23 @@ function cardTypesPath(worldId: string): string {
 	return `${BASE_PATH}/${encodeURIComponent(worldId)}/card-types`;
 }
 
+function cardTemplatesPath(worldId: string): string {
+	return `${BASE_PATH}/${encodeURIComponent(worldId)}/card-templates`;
+}
+
 export function etagForCard(card: Card, etag?: string | null): string {
 	return etag || `"${card.version}"`;
 }
 
 export function etagForCardType(cardType: CardType, etag?: string | null): string {
 	return etag || `"${cardType.version}"`;
+}
+
+export function etagForCardTemplate(
+	template: CardTemplate,
+	etag?: string | null
+): string {
+	return etag || `"${template.version}"`;
 }
 
 export function generateUuid(): string {
@@ -536,6 +610,117 @@ export async function reactivateCardType(
 	);
 	return {
 		cardType: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function listCardTemplates(
+	worldId: string,
+	params: ListCardTemplatesParams = {},
+	signal?: AbortSignal
+): Promise<CardTemplateListResult> {
+	const search = new URLSearchParams();
+	if (params.typeId) search.set('typeId', params.typeId);
+	if (params.includeArchived) search.set('includeArchived', 'true');
+	const suffix = search.toString() ? `?${search.toString()}` : '';
+	const result = await request<{ items: CardTemplate[] }>(
+		`${cardTemplatesPath(worldId)}${suffix}`,
+		{ signal }
+	);
+	return {
+		items: Array.isArray(result.data.items) ? result.data.items : [],
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function getCardTemplate(
+	worldId: string,
+	templateId: string,
+	signal?: AbortSignal
+): Promise<CardTemplateResult> {
+	const result = await request<CardTemplate>(
+		`${cardTemplatesPath(worldId)}/${encodeURIComponent(templateId)}`,
+		{ signal }
+	);
+	return {
+		template: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function createCardTemplate(
+	worldId: string,
+	input: CreateCardTemplateRequest
+): Promise<CardTemplateResult> {
+	const result = await request<CardTemplate>(cardTemplatesPath(worldId), {
+		method: 'POST',
+		body: JSON.stringify(input)
+	});
+	return {
+		template: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function updateCardTemplate(
+	worldId: string,
+	templateId: string,
+	input: UpdateCardTemplateRequest,
+	etag: string
+): Promise<CardTemplateResult> {
+	const headers: Record<string, string> = {
+		'content-type': 'application/merge-patch+json'
+	};
+	if (etag) headers['if-match'] = etag;
+	const result = await request<CardTemplate>(
+		`${cardTemplatesPath(worldId)}/${encodeURIComponent(templateId)}`,
+		{
+			method: 'PATCH',
+			headers,
+			body: JSON.stringify(input)
+		}
+	);
+	return {
+		template: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function archiveCardTemplate(
+	worldId: string,
+	templateId: string,
+	etag: string
+): Promise<void> {
+	const headers: Record<string, string> = {};
+	if (etag) headers['if-match'] = etag;
+	await request<void>(`${cardTemplatesPath(worldId)}/${encodeURIComponent(templateId)}`, {
+		method: 'DELETE',
+		headers
+	});
+}
+
+export async function reactivateCardTemplate(
+	worldId: string,
+	templateId: string,
+	etag: string
+): Promise<CardTemplateResult> {
+	return updateCardTemplate(worldId, templateId, { status: 'active' }, etag);
+}
+
+export async function applyCardTemplate(
+	worldId: string,
+	templateId: string
+): Promise<CardTemplateApplyResponse> {
+	const result = await request<CardTemplateApplyResult>(
+		`${cardTemplatesPath(worldId)}/${encodeURIComponent(templateId)}/apply`,
+		{ method: 'POST' }
+	);
+	return {
+		apply: result.data,
 		etag: result.etag,
 		capabilities: readCardCapabilities(result.headers)
 	};

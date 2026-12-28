@@ -87,12 +87,15 @@ func preconditionFailed(resource string, currentVersion int) *ServiceError {
 
 // Sentinel errors returned by Card repositories.
 var (
-	ErrCardNotFound            = errors.New("card not found")
-	ErrCardTypeNotFound        = errors.New("card type not found")
-	ErrCardVersionConflict     = errors.New("card version conflict")
-	ErrCardTypeVersionConflict = errors.New("card type version conflict")
-	ErrCardTypeNameExists      = errors.New("card type name already exists")
-	ErrCardExists              = errors.New("card already exists")
+	ErrCardNotFound                = errors.New("card not found")
+	ErrCardTypeNotFound            = errors.New("card type not found")
+	ErrCardVersionConflict         = errors.New("card version conflict")
+	ErrCardTypeVersionConflict     = errors.New("card type version conflict")
+	ErrCardTypeNameExists          = errors.New("card type name already exists")
+	ErrCardTemplateNotFound        = errors.New("card template not found")
+	ErrCardTemplateVersionConflict = errors.New("card template version conflict")
+	ErrCardTemplateNameExists      = errors.New("card template name already exists")
+	ErrCardExists                  = errors.New("card already exists")
 )
 
 // Sentinel errors returned by optional media/document integration hooks.

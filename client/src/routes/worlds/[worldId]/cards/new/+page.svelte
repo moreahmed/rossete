@@ -5,9 +5,12 @@
 	import { onMount } from 'svelte';
 	import {
 		CardApiError,
+		applyCardTemplate,
 		createCard,
 		generateUuid,
+		listCardTemplates,
 		listCardTypes,
+		type CardTemplate,
 		type CardType
 	} from '#lib/api/cards.ts';
 	import { getWorld, type World } from '#lib/api/worlds.ts';
@@ -26,6 +29,10 @@
 		type PageErrorState
 	} from '#lib/cards/errors.ts';
 	import {
+		cloneContentBlocks,
+		templatePropertyValueToForm
+	} from '#lib/cards/templates.ts';
+	import {
 		buildCreateCardInput,
 		emptyCardForm,
 		isCardFormPristine,
@@ -36,6 +43,7 @@
 	} from '#lib/cards/form.ts';
 	import { formatCardTimestamp } from '#lib/cards/util.ts';
 	import CardFormFields from '#lib/components/cards/CardFormFields.svelte';
+	import CardTemplateChooser from '#lib/components/cards/CardTemplateChooser.svelte';
 
 	let worldId = $derived(page.params.worldId ?? '');
 	let world = $state<World | null>(null);
@@ -44,6 +52,18 @@
 	let loadError = $state<PageErrorState | null>(null);
 	let loadedKey: string | null = null;
 	let requestSeq = 0;
+
+	let templates = $state<CardTemplate[]>([]);
+	let templatesLoading = $state(false);
+	let templateLoadError = $state<string | null>(null);
+	let selectedTemplateId = $state('');
+	let appliedTemplateId = $state('');
+	let appliedTemplateName = $state('');
+	let applyingTemplateId = $state<string | null>(null);
+	let applyError = $state<string | null>(null);
+	let applyErrorRetryable = $state(false);
+	let lastAttemptedTemplateId = $state('');
+	let applyNotice = $state<string | null>(null);
 
 	let form = $state<CardFormValues>(emptyCardForm());
 	let errors = $state<Record<string, string>>({});
@@ -75,7 +95,8 @@
 			updatedAt: now,
 			data: formSnapshot(),
 			pending,
-			idempotencyKey
+			idempotencyKey,
+			templateId: selectedTemplateId || appliedTemplateId || null
 		});
 	}
 
@@ -83,6 +104,7 @@
 		if (!draftReady || !worldId) return;
 		const serialized = JSON.stringify(form);
 		void idempotencyKey;
+		void selectedTemplateId;
 		if (isCardFormPristine(form)) {
 			void removeCardDraft(cardCreateDraftKey(worldId));
 			return;
@@ -93,11 +115,119 @@
 			updatedAt: new Date().toISOString(),
 			data,
 			pending: draftPending,
-			idempotencyKey
+			idempotencyKey,
+			templateId: selectedTemplateId || appliedTemplateId || null
 		});
 	}
 
 	$effect(syncDraft);
+
+	function clearTemplateSelectionState() {
+		selectedTemplateId = '';
+		appliedTemplateId = '';
+		appliedTemplateName = '';
+		applyingTemplateId = null;
+		applyError = null;
+		applyErrorRetryable = false;
+		lastAttemptedTemplateId = '';
+		applyNotice = null;
+	}
+
+	async function loadTemplates(id: string, seq = requestSeq) {
+		templatesLoading = true;
+		templateLoadError = null;
+		try {
+			const result = await listCardTemplates(id);
+			if (seq !== requestSeq) return;
+			templates = result.items;
+		} catch (error) {
+			if (seq !== requestSeq) return;
+			templates = [];
+			templateLoadError = `Unable to load Card templates. ${cardErrorText(error)}`;
+		} finally {
+			if (seq === requestSeq) templatesLoading = false;
+		}
+	}
+
+	async function applyTemplate(template: CardTemplate) {
+		if (!worldId || applyingTemplateId) return;
+		applyError = null;
+		applyErrorRetryable = false;
+		applyNotice = null;
+		lastAttemptedTemplateId = template.id;
+		selectedTemplateId = template.id;
+		applyingTemplateId = template.id;
+		try {
+			const result = await applyCardTemplate(worldId, template.id);
+			const seeded = result.apply;
+			const targetType = cardTypes.find((type) => type.id === seeded.typeId) ?? null;
+			const nextProperties: Record<string, string> = {};
+			for (const definition of targetType?.propertyDefinitions ?? []) {
+				nextProperties[definition.key] = '';
+			}
+			for (const [key, value] of Object.entries(seeded.properties ?? {})) {
+				nextProperties[key] = templatePropertyValueToForm(value);
+			}
+			form = {
+				...form,
+				typeId: seeded.typeId,
+				subtypeId: seeded.subtypeId ?? '',
+				properties: nextProperties,
+				contentBlocks: cloneContentBlocks(seeded.contentBlocks ?? [])
+			};
+			errors = {};
+			appliedTemplateId = template.id;
+			selectedTemplateId = template.id;
+			appliedTemplateName = template.name;
+			applyNotice = `Template "${template.name}" applied to this Card draft. Review and edit the values before creating the Card.`;
+			await persistDraft(draftPending);
+		} catch (error) {
+			selectedTemplateId = appliedTemplateId;
+			applyError = isCardOfflineError(error)
+				? `Template could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`
+				: `Template "${template.name}" could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`;
+			applyErrorRetryable = isCardOfflineError(error) || (error instanceof CardApiError && error.status >= 500);
+		} finally {
+			applyingTemplateId = null;
+		}
+	}
+
+	function handleTemplateSelect(template: CardTemplate | null) {
+		if (!template) {
+			selectedTemplateId = '';
+			appliedTemplateId = '';
+			appliedTemplateName = '';
+			applyError = null;
+			applyErrorRetryable = false;
+			applyNotice = null;
+			return;
+		}
+		void applyTemplate(template);
+	}
+
+	function retryApplyTemplate() {
+		const template = templates.find((entry) => entry.id === lastAttemptedTemplateId) ?? null;
+		if (template) void applyTemplate(template);
+	}
+
+	function retryLoadTemplates() {
+		if (!worldId) return;
+		void loadTemplates(worldId);
+	}
+
+	$effect(() => {
+		const typeId = form.typeId;
+		if (!selectedTemplateId) return;
+		const template = templates.find((entry) => entry.id === selectedTemplateId);
+		if (template && template.typeId !== typeId) {
+			selectedTemplateId = '';
+			appliedTemplateId = '';
+			appliedTemplateName = '';
+			applyNotice = null;
+			applyError = null;
+			applyErrorRetryable = false;
+		}
+	});
 
 	function resetMessages() {
 		generalError = null;
@@ -118,10 +248,15 @@
 		canCreate = null;
 		world = null;
 		cardTypes = [];
+		templates = [];
+		templatesLoading = true;
+		templateLoadError = null;
+		clearTemplateSelectionState();
 		form = emptyCardForm();
 		errors = {};
 		resetMessages();
 		idempotencyKey = generateUuid();
+		void loadTemplates(id, seq);
 		try {
 			const [worldResult, typesResult] = await Promise.all([getWorld(id), listCardTypes(id)]);
 			if (seq !== requestSeq) return;
@@ -139,6 +274,10 @@
 					draftPending = Boolean(saved.pending);
 					draftUpdatedAt = saved.updatedAt ?? null;
 					if (saved.idempotencyKey) idempotencyKey = saved.idempotencyKey;
+					if (saved.templateId) {
+						selectedTemplateId = saved.templateId;
+						appliedTemplateId = saved.templateId;
+					}
 					if (draftPending) {
 						generalError =
 							'Draft pending — not saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.';
@@ -175,6 +314,7 @@
 		form = emptyCardForm();
 		errors = {};
 		resetMessages();
+		clearTemplateSelectionState();
 		draftRestored = false;
 		draftPending = false;
 		draftUpdatedAt = null;
@@ -444,6 +584,37 @@
 					{/if}
 				</div>
 			{/if}
+
+			{#if applyNotice}
+				<div
+					role="status"
+					class="rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+				>
+					{applyNotice}
+					{#if appliedTemplateName}
+						<span class="block text-xs text-muted-foreground">
+							Applied template: {appliedTemplateName}. Changing the Card type clears this
+							selection; the subtype remains editable independently.
+						</span>
+					{/if}
+				</div>
+			{/if}
+
+			<CardTemplateChooser
+				{cardTypes}
+				{templates}
+				selectedTypeId={form.typeId}
+				{selectedTemplateId}
+				loading={templatesLoading}
+				loadError={templateLoadError}
+				applyingId={applyingTemplateId}
+				{applyError}
+				{applyErrorRetryable}
+				disabled={saving || permissionDenied}
+				onRetryLoad={retryLoadTemplates}
+				onRetryApply={retryApplyTemplate}
+				onSelect={handleTemplateSelect}
+			/>
 
 			<CardFormFields
 				bind:values={form}

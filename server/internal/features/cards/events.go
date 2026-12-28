@@ -9,24 +9,28 @@ import (
 
 // Event is a Card lifecycle domain event published after commit.
 type Event struct {
-	Type          string    `json:"type"`
-	WorldID       string    `json:"worldId"`
-	ActorID       string    `json:"actorId,omitempty"`
-	CardID        string    `json:"cardId,omitempty"`
-	CardTypeID    string    `json:"cardTypeId,omitempty"`
-	Version       int       `json:"version"`
-	ChangedFields []string  `json:"changedFields,omitempty"`
-	CorrelationID string    `json:"correlationId,omitempty"`
-	OccurredAt    time.Time `json:"occurredAt"`
+	Type           string    `json:"type"`
+	WorldID        string    `json:"worldId"`
+	ActorID        string    `json:"actorId,omitempty"`
+	CardID         string    `json:"cardId,omitempty"`
+	CardTypeID     string    `json:"cardTypeId,omitempty"`
+	CardTemplateID string    `json:"cardTemplateId,omitempty"`
+	Version        int       `json:"version"`
+	ChangedFields  []string  `json:"changedFields,omitempty"`
+	CorrelationID  string    `json:"correlationId,omitempty"`
+	OccurredAt     time.Time `json:"occurredAt"`
 }
 
 const (
-	EventCardCreated      = "card.created"
-	EventCardUpdated      = "card.updated"
-	EventCardDeleted      = "card.deleted"
-	EventCardTypeCreated  = "card_type.created"
-	EventCardTypeUpdated  = "card_type.updated"
-	EventCardTypeArchived = "card_type.archived"
+	EventCardCreated          = "card.created"
+	EventCardUpdated          = "card.updated"
+	EventCardDeleted          = "card.deleted"
+	EventCardTypeCreated      = "card_type.created"
+	EventCardTypeUpdated      = "card_type.updated"
+	EventCardTypeArchived     = "card_type.archived"
+	EventCardTemplateCreated  = "card_template.created"
+	EventCardTemplateUpdated  = "card_template.updated"
+	EventCardTemplateArchived = "card_template.archived"
 )
 
 // EventPublisher publishes Card domain events after a transaction commits.

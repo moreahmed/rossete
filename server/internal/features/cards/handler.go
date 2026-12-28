@@ -40,6 +40,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/worlds/{worldId}/card-types/{typeId}", h.withAuthenticated(h.getCardType))
 	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/card-types/{typeId}", h.withAuthenticated(h.updateCardType))
 	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/card-types/{typeId}", h.withAuthenticated(h.archiveCardType))
+	mux.HandleFunc("GET /api/v1/worlds/{worldId}/card-templates", h.withAuthenticated(h.listCardTemplates))
+	mux.HandleFunc("POST /api/v1/worlds/{worldId}/card-templates", h.withAuthenticated(h.createCardTemplate))
+	mux.HandleFunc("GET /api/v1/worlds/{worldId}/card-templates/{templateId}", h.withAuthenticated(h.getCardTemplate))
+	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/card-templates/{templateId}", h.withAuthenticated(h.updateCardTemplate))
+	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/card-templates/{templateId}", h.withAuthenticated(h.archiveCardTemplate))
+	mux.HandleFunc("POST /api/v1/worlds/{worldId}/card-templates/{templateId}/apply", h.withAuthenticated(h.applyCardTemplate))
 }
 
 type actorHandler func(w http.ResponseWriter, r *http.Request, actor accounts.Principal)
@@ -464,6 +470,171 @@ func (h *Handler) archiveCardType(w http.ResponseWriter, r *http.Request, actor 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type cardTemplateListResponse struct {
+	Items []CardTemplate `json:"items"`
+}
+
+func (h *Handler) listCardTemplates(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	includeArchived := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("includeArchived")), "true")
+	items, svcErr := h.service.ListCardTemplates(
+		r.Context(), actor, r.PathValue("worldId"), r.URL.Query().Get("typeId"), includeArchived,
+	)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	if items == nil {
+		items = []CardTemplate{}
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	httpx.WriteJSON(w, http.StatusOK, cardTemplateListResponse{Items: items})
+}
+
+func (h *Handler) createCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	object, ok := h.readObject(w, r)
+	if !ok {
+		return
+	}
+	if !h.rejectUnknownKeys(w, r, object, "name", "typeId", "subtypeId", "propertyValues", "contentBlocks") {
+		return
+	}
+	req := CreateCardTemplateRequest{
+		PropertyValues: map[string]any{},
+		ContentBlocks:  []ContentBlock{},
+	}
+	fieldErrors := make([]FieldError, 0)
+	if raw, exists := object["name"]; exists {
+		if value, ok := parseStringField(raw, "name", &fieldErrors); ok {
+			req.Name = value
+		}
+	}
+	if raw, exists := object["typeId"]; exists {
+		if value, ok := parseStringField(raw, "typeId", &fieldErrors); ok {
+			req.TypeID = value
+		}
+	}
+	if raw, exists := object["subtypeId"]; exists {
+		if value, ok := parseNullableStringField(raw, "subtypeId", &fieldErrors); ok {
+			req.SubtypeID = value
+		}
+	}
+	if raw, exists := object["propertyValues"]; exists {
+		if value, ok := parsePropertiesObjectField(raw, "propertyValues", "Property values", &fieldErrors); ok {
+			req.PropertyValues = value
+		}
+	}
+	if raw, exists := object["contentBlocks"]; exists {
+		if value, ok := parseContentBlocksField(raw, &fieldErrors); ok {
+			req.ContentBlocks = value
+		}
+	}
+	if len(fieldErrors) > 0 {
+		writeServiceError(w, r, h.logger, validationError(http.StatusUnprocessableEntity, fieldErrors))
+		return
+	}
+
+	template, svcErr := h.service.CreateCardTemplate(r.Context(), actor, r.PathValue("worldId"), req)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	w.Header().Set("ETag", etag(template.Version))
+	w.Header().Set("Location", "/api/v1/worlds/"+template.WorldID+"/card-templates/"+template.ID)
+	httpx.WriteJSON(w, http.StatusCreated, template)
+}
+
+func (h *Handler) getCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	template, svcErr := h.service.GetCardTemplate(r.Context(), actor, r.PathValue("worldId"), r.PathValue("templateId"))
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	w.Header().Set("ETag", etag(template.Version))
+	httpx.WriteJSON(w, http.StatusOK, template)
+}
+
+func (h *Handler) updateCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	object, ok := h.readObject(w, r)
+	if !ok {
+		return
+	}
+	if !h.rejectUnknownKeys(w, r, object, "name", "status", "subtypeId", "propertyValues", "contentBlocks") {
+		return
+	}
+	req := UpdateCardTemplateRequest{}
+	fieldErrors := make([]FieldError, 0)
+	if raw, exists := object["name"]; exists {
+		if value, ok := parseStringField(raw, "name", &fieldErrors); ok {
+			req.Name = &value
+		}
+	}
+	if raw, exists := object["status"]; exists {
+		if value, ok := parseStringField(raw, "status", &fieldErrors); ok {
+			status := CardTemplateStatus(value)
+			req.Status = &status
+		}
+	}
+	if raw, exists := object["subtypeId"]; exists {
+		req.SubtypeIDSet = true
+		if value, ok := parseNullableStringField(raw, "subtypeId", &fieldErrors); ok {
+			req.SubtypeID = value
+		}
+	}
+	if raw, exists := object["propertyValues"]; exists {
+		req.PropertyValuesSet = true
+		if value, ok := parsePropertiesObjectField(raw, "propertyValues", "Property values", &fieldErrors); ok {
+			req.PropertyValues = value
+		}
+	}
+	if raw, exists := object["contentBlocks"]; exists {
+		req.ContentBlocksSet = true
+		if value, ok := parseContentBlocksField(raw, &fieldErrors); ok {
+			req.ContentBlocks = value
+		}
+	}
+	if len(fieldErrors) > 0 {
+		writeServiceError(w, r, h.logger, validationError(http.StatusUnprocessableEntity, fieldErrors))
+		return
+	}
+
+	template, svcErr := h.service.UpdateCardTemplate(
+		r.Context(), actor, r.PathValue("worldId"), r.PathValue("templateId"), req, r.Header.Get("If-Match"),
+	)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	w.Header().Set("ETag", etag(template.Version))
+	httpx.WriteJSON(w, http.StatusOK, template)
+}
+
+func (h *Handler) archiveCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	if svcErr := h.service.ArchiveCardTemplate(
+		r.Context(), actor, r.PathValue("worldId"), r.PathValue("templateId"), r.Header.Get("If-Match"),
+	); svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) applyCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	result, svcErr := h.service.ApplyCardTemplate(
+		r.Context(), actor, r.PathValue("worldId"), r.PathValue("templateId"),
+	)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	h.setCapabilityHeaders(w, r, actor)
+	w.Header().Set("ETag", etag(result.TemplateVersion))
+	httpx.WriteJSON(w, http.StatusOK, result)
+}
+
 func parseStringField(raw json.RawMessage, field string, fieldErrors *[]FieldError) (string, bool) {
 	if isJSONNull(raw) {
 		*fieldErrors = append(*fieldErrors, FieldError{Field: field, Message: "Value cannot be null."})
@@ -558,13 +729,19 @@ func parseStringArrayField(raw json.RawMessage, field string, fieldErrors *[]Fie
 }
 
 func parsePropertiesField(raw json.RawMessage, fieldErrors *[]FieldError) (map[string]any, bool) {
+	return parsePropertiesObjectField(raw, "properties", "Properties", fieldErrors)
+}
+
+func parsePropertiesObjectField(raw json.RawMessage, field, label string, fieldErrors *[]FieldError) (map[string]any, bool) {
 	if isJSONNull(raw) {
-		*fieldErrors = append(*fieldErrors, FieldError{Field: "properties", Message: "Properties must be an object."})
+		*fieldErrors = append(*fieldErrors, FieldError{Field: field, Message: label + " must be an object."})
 		return nil, false
 	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	var value map[string]any
-	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-		*fieldErrors = append(*fieldErrors, FieldError{Field: "properties", Message: "Properties must be an object."})
+	if err := decoder.Decode(&value); err != nil || value == nil {
+		*fieldErrors = append(*fieldErrors, FieldError{Field: field, Message: label + " must be an object."})
 		return nil, false
 	}
 	return value, true

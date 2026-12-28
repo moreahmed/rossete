@@ -18,6 +18,14 @@ const (
 	CardTypeStatusArchived CardTypeStatus = "archived"
 )
 
+// CardTemplateStatus represents the lifecycle state of a reusable Card template.
+type CardTemplateStatus string
+
+const (
+	CardTemplateStatusActive   CardTemplateStatus = "active"
+	CardTemplateStatusArchived CardTemplateStatus = "archived"
+)
+
 // PropertyKind is the supported set of typed Card property values.
 type PropertyKind string
 
@@ -211,6 +219,64 @@ func (r UpdateCardTypeRequest) Empty() bool {
 	return r.Name == nil && r.Status == nil && !r.SubtypesSet && !r.PropertyDefinitionsSet
 }
 
+// CardTemplate is a World-scoped reusable initial Card structure.
+type CardTemplate struct {
+	ID             string             `json:"id"`
+	WorldID        string             `json:"worldId"`
+	Name           string             `json:"name"`
+	TypeID         string             `json:"typeId"`
+	SubtypeID      *string            `json:"subtypeId"`
+	PropertyValues map[string]any     `json:"propertyValues"`
+	ContentBlocks  []ContentBlock     `json:"contentBlocks"`
+	Status         CardTemplateStatus `json:"status"`
+	CreatedAt      time.Time          `json:"createdAt"`
+	UpdatedAt      time.Time          `json:"updatedAt"`
+	Version        int                `json:"version"`
+}
+
+// CreateCardTemplateRequest is the payload for POST /card-templates.
+type CreateCardTemplateRequest struct {
+	Name           string
+	TypeID         string
+	SubtypeID      *string
+	PropertyValues map[string]any
+	ContentBlocks  []ContentBlock
+}
+
+// UpdateCardTemplateRequest is the merge-patch payload for PATCH Card templates.
+type UpdateCardTemplateRequest struct {
+	Name              *string
+	Status            *CardTemplateStatus
+	SubtypeID         *string
+	SubtypeIDSet      bool
+	PropertyValues    map[string]any
+	PropertyValuesSet bool
+	ContentBlocks     []ContentBlock
+	ContentBlocksSet  bool
+}
+
+func (r UpdateCardTemplateRequest) Empty() bool {
+	return r.Name == nil && r.Status == nil && !r.SubtypeIDSet && !r.PropertyValuesSet && !r.ContentBlocksSet
+}
+
+// CardTemplateListFilter is the repository-level template query.
+type CardTemplateListFilter struct {
+	WorldID         string
+	TypeID          string
+	IncludeArchived bool
+}
+
+// CardTemplateApplyResult is the normalized Card seed returned by apply. It
+// never claims a Card was created.
+type CardTemplateApplyResult struct {
+	TemplateID      string         `json:"templateId"`
+	TemplateVersion int            `json:"templateVersion"`
+	TypeID          string         `json:"typeId"`
+	SubtypeID       *string        `json:"subtypeId"`
+	Properties      map[string]any `json:"properties"`
+	ContentBlocks   []ContentBlock `json:"contentBlocks"`
+}
+
 // AuditEntry captures one Card or Card-type mutation for the audit trail.
 type AuditEntry struct {
 	ID            string
@@ -373,6 +439,28 @@ func cloneCardType(cardType CardType) CardType {
 			cloned.PropertyDefinitions[index].Options = append([]string(nil), definition.Options...)
 		}
 	}
+	return cloned
+}
+
+func normalizeCardTemplate(template CardTemplate) CardTemplate {
+	if template.PropertyValues == nil {
+		template.PropertyValues = map[string]any{}
+	}
+	if template.ContentBlocks == nil {
+		template.ContentBlocks = []ContentBlock{}
+	}
+	if template.Status == "" {
+		template.Status = CardTemplateStatusActive
+	}
+	return template
+}
+
+func cloneCardTemplate(template CardTemplate) CardTemplate {
+	template = normalizeCardTemplate(template)
+	cloned := template
+	cloned.SubtypeID = cloneStringPtr(template.SubtypeID)
+	cloned.PropertyValues = cloneProperties(template.PropertyValues)
+	cloned.ContentBlocks = cloneContentBlocks(template.ContentBlocks)
 	return cloned
 }
 

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"rossete/internal/features/cards/catalogseed"
 )
 
 // PostgresRepository persists Cards, Card types, idempotency keys, and Card audit records.
@@ -445,6 +447,184 @@ func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardTy
 		return err
 	}
 	return tx.Commit()
+}
+
+const cardTemplateColumns = `id, world_id, name, type_id, subtype_id, property_values,
+	content_blocks, status, created_at, updated_at, version`
+
+func (r *PostgresRepository) CreateCardTemplate(ctx context.Context, template CardTemplate, audit AuditEntry) error {
+	propertiesJSON, err := jsonBytes(template.PropertyValues)
+	if err != nil {
+		return err
+	}
+	blocksJSON, err := jsonBytes(template.ContentBlocks)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `INSERT INTO card_templates
+		(id, world_id, name, type_id, subtype_id, property_values, content_blocks,
+		 status, created_at, updated_at, version)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11)`,
+		normalizeID(template.ID), normalizeID(template.WorldID), template.Name,
+		normalizeID(template.TypeID), nullableText(template.SubtypeID),
+		string(propertiesJSON), string(blocksJSON), string(template.Status),
+		template.CreatedAt.UTC(), template.UpdatedAt.UTC(), template.Version)
+	if err != nil {
+		if mapped := mapCardTemplatePostgresError(err); mapped != nil {
+			return mapped
+		}
+		return err
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *PostgresRepository) GetCardTemplate(ctx context.Context, worldID, templateID string) (CardTemplate, error) {
+	return scanCardTemplate(r.db.QueryRowContext(ctx,
+		`SELECT `+cardTemplateColumns+` FROM card_templates WHERE id = $1 AND world_id = $2`,
+		normalizeID(templateID), normalizeID(worldID)))
+}
+
+func (r *PostgresRepository) ListCardTemplates(ctx context.Context, filter CardTemplateListFilter) ([]CardTemplate, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+cardTemplateColumns+` FROM card_templates
+		WHERE world_id = $1
+		AND ($2 = '' OR type_id::text = $2)
+		AND ($3::boolean OR status = 'active')
+		ORDER BY lower(name) ASC, id ASC`,
+		normalizeID(filter.WorldID), normalizeID(filter.TypeID), filter.IncludeArchived)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]CardTemplate, 0)
+	for rows.Next() {
+		template, err := scanCardTemplate(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, template)
+	}
+	return result, rows.Err()
+}
+
+func (r *PostgresRepository) UpdateCardTemplate(ctx context.Context, template CardTemplate, expectedVersion int, audit AuditEntry) error {
+	propertiesJSON, err := jsonBytes(template.PropertyValues)
+	if err != nil {
+		return err
+	}
+	blocksJSON, err := jsonBytes(template.ContentBlocks)
+	if err != nil {
+		return err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `UPDATE card_templates SET
+		name = $3, subtype_id = $4, property_values = $5::jsonb,
+		content_blocks = $6::jsonb, status = $7, updated_at = $8, version = $9
+		WHERE id = $1 AND world_id = $2 AND version = $10`,
+		normalizeID(template.ID), normalizeID(template.WorldID), template.Name,
+		nullableText(template.SubtypeID), string(propertiesJSON), string(blocksJSON),
+		string(template.Status), template.UpdatedAt.UTC(), template.Version, expectedVersion)
+	if err != nil {
+		if mapped := mapCardTemplatePostgresError(err); mapped != nil {
+			return mapped
+		}
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM card_templates WHERE id = $1 AND world_id = $2)`,
+			normalizeID(template.ID), normalizeID(template.WorldID)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrCardTemplateNotFound
+		}
+		return ErrCardTemplateVersionConflict
+	}
+	if err := insertCardAudit(ctx, tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *PostgresRepository) SeedStarterCatalog(
+	ctx context.Context,
+	worldID, actorID, correlationID string,
+	occurredAt time.Time,
+) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := catalogseed.SeedPostgres(ctx, tx, worldID, actorID, correlationID, occurredAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func scanCardTemplate(row rowScanner) (CardTemplate, error) {
+	var template CardTemplate
+	var subtypeID sql.NullString
+	var propertiesRaw, blocksRaw []byte
+	err := row.Scan(
+		&template.ID, &template.WorldID, &template.Name, &template.TypeID, &subtypeID,
+		&propertiesRaw, &blocksRaw, &template.Status, &template.CreatedAt,
+		&template.UpdatedAt, &template.Version,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CardTemplate{}, ErrCardTemplateNotFound
+	}
+	if err != nil {
+		return CardTemplate{}, err
+	}
+	if subtypeID.Valid {
+		value := subtypeID.String
+		template.SubtypeID = &value
+	}
+	if len(propertiesRaw) > 0 {
+		if err := json.Unmarshal(propertiesRaw, &template.PropertyValues); err != nil {
+			return CardTemplate{}, err
+		}
+	}
+	if len(blocksRaw) > 0 {
+		if err := json.Unmarshal(blocksRaw, &template.ContentBlocks); err != nil {
+			return CardTemplate{}, err
+		}
+	}
+	return cloneCardTemplate(template), nil
+}
+
+func mapCardTemplatePostgresError(err error) error {
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) {
+		return nil
+	}
+	switch pqErr.Code {
+	case "23505":
+		return ErrCardTemplateNameExists
+	case "23503":
+		return ErrCardTypeNotFound
+	default:
+		return nil
+	}
 }
 
 const cardTypeColumns = `id, world_id, name, subtypes, property_definitions, status, version`

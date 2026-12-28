@@ -7,6 +7,8 @@ import (
 	"errors"
 
 	"github.com/lib/pq"
+
+	"rossete/internal/features/cards/catalogseed"
 )
 
 // PostgresRepository persists Worlds, memberships, and World audit records.
@@ -18,7 +20,7 @@ func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 	return &PostgresRepository{db: db}
 }
 
-func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry) error {
+func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry, catalog catalogseed.Catalog) error {
 	themeJSON, err := json.Marshal(world.Theme)
 	if err != nil {
 		return err
@@ -58,6 +60,11 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 		(world_id, account_id, role_id, status) VALUES ($1,$2,$3,$4)`,
 		normalizeID(ownership.WorldID), normalizeID(ownership.AccountID), ownership.RoleID, ownership.Status); err != nil {
 		return mapWorldPostgresError(err)
+	}
+	if err := catalogseed.SeedPostgresCatalog(
+		ctx, tx, catalog, world.ID, audit.ActorID, audit.CorrelationID, audit.OccurredAt,
+	); err != nil {
+		return err
 	}
 	if err := insertWorldAudit(ctx, tx, audit); err != nil {
 		return err

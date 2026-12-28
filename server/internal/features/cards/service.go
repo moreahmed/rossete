@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
 	"sort"
@@ -250,7 +251,8 @@ func (s *Service) validateMediaReference(ctx context.Context, actor accounts.Pri
 	return "", unavailable("Media lookup is temporarily unavailable. Try again shortly.")
 }
 
-func (s *Service) validateCardReference(ctx context.Context, worldID, cardID string, checkExistence bool) (string, *ServiceError) {
+func (s *Service) validateCardReference(ctx context.Context, actor accounts.Principal, worldID, cardID string, checkExistence bool) (string, *ServiceError) {
+	const referenceError = "Card reference must target an active Card visible to you in this World."
 	cardID = normalizeID(cardID)
 	if !validateUUID(cardID) {
 		return "Card reference must contain a valid cardId UUID.", nil
@@ -261,22 +263,74 @@ func (s *Service) validateCardReference(ctx context.Context, worldID, cardID str
 	target, err := s.repo.GetCard(ctx, worldID, cardID)
 	if err != nil {
 		if errors.Is(err, ErrCardNotFound) {
-			return "Card reference must target an active Card in this World.", nil
+			return referenceError, nil
 		}
 		return "", unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
 	if target.Status != CardStatusActive {
-		return "Card reference must target an active Card in this World.", nil
+		return referenceError, nil
+	}
+	if target.ParentDocumentID != nil {
+		allowed, docErr := s.canReadDocument(ctx, actor, worldID, *target.ParentDocumentID)
+		if docErr != nil {
+			return "", docErr
+		}
+		if !allowed {
+			return referenceError, nil
+		}
 	}
 	return "", nil
 }
 
+// propertyValuesEqual compares canonical property values without treating
+// equivalent JSON number representations as a property change.
+func propertyValuesEqual(left, right any) bool {
+	if reflect.DeepEqual(left, right) {
+		return true
+	}
+	leftNumber, leftIsNumber := toFloat64(left)
+	rightNumber, rightIsNumber := toFloat64(right)
+	if leftIsNumber && rightIsNumber {
+		return !math.IsNaN(leftNumber) && !math.IsNaN(rightNumber) && leftNumber == rightNumber
+	}
+	leftObject, leftIsObject := left.(map[string]any)
+	rightObject, rightIsObject := right.(map[string]any)
+	if leftIsObject && rightIsObject {
+		if len(leftObject) != len(rightObject) {
+			return false
+		}
+		for key, leftValue := range leftObject {
+			rightValue, exists := rightObject[key]
+			if !exists || !propertyValuesEqual(leftValue, rightValue) {
+				return false
+			}
+		}
+		return true
+	}
+	leftSlice, leftIsSlice := left.([]any)
+	rightSlice, rightIsSlice := right.([]any)
+	if leftIsSlice && rightIsSlice {
+		if len(leftSlice) != len(rightSlice) {
+			return false
+		}
+		for index := range leftSlice {
+			if !propertyValuesEqual(leftSlice[index], rightSlice[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (s *Service) validateProperties(
 	ctx context.Context,
+	actor accounts.Principal,
 	worldID string,
 	definitions []CardPropertyDefinition,
 	values map[string]any,
 	checkReferenceKeys map[string]bool,
+	retained map[string]any,
 ) (map[string]any, []FieldError, *ServiceError) {
 	fields := make([]FieldError, 0)
 	normalized := make(map[string]any, len(values))
@@ -291,10 +345,18 @@ func (s *Service) validateProperties(
 		byKey[definition.Key] = definition
 	}
 	unknownKeys := make([]string, 0)
-	for key := range values {
-		if _, ok := byKey[key]; !ok {
-			unknownKeys = append(unknownKeys, key)
+	retainedUnknown := make(map[string]any)
+	for key, raw := range values {
+		if _, ok := byKey[key]; ok {
+			continue
 		}
+		if retained != nil && raw != nil {
+			if previous, existed := retained[key]; existed && propertyValuesEqual(raw, previous) {
+				retainedUnknown[key] = cloneAny(previous)
+				continue
+			}
+		}
+		unknownKeys = append(unknownKeys, key)
 	}
 	sort.Strings(unknownKeys)
 	for _, key := range unknownKeys {
@@ -302,6 +364,9 @@ func (s *Service) validateProperties(
 			Field:   "properties." + key,
 			Message: "Property is not defined by the Card type.",
 		})
+	}
+	for key, value := range retainedUnknown {
+		normalized[key] = value
 	}
 	for _, definition := range definitions {
 		raw, exists := values[definition.Key]
@@ -328,6 +393,10 @@ func (s *Service) validateProperties(
 			value, ok := toFloat64(raw)
 			if !ok {
 				fields = append(fields, FieldError{Field: field, Message: "Property value must be a number."})
+				continue
+			}
+			if math.IsNaN(value) || math.IsInf(value, 0) {
+				fields = append(fields, FieldError{Field: field, Message: "Property value must be a finite number."})
 				continue
 			}
 			normalized[definition.Key] = value
@@ -363,7 +432,7 @@ func (s *Service) validateProperties(
 				continue
 			}
 			checkExistence := checkReferenceKeys == nil || checkReferenceKeys[definition.Key]
-			if message, svcErr := s.validateCardReference(ctx, worldID, referenceID, checkExistence); svcErr != nil {
+			if message, svcErr := s.validateCardReference(ctx, actor, worldID, referenceID, checkExistence); svcErr != nil {
 				return nil, nil, svcErr
 			} else if message != "" {
 				fields = append(fields, FieldError{Field: field, Message: message})
@@ -425,7 +494,16 @@ func toFloat64(value any) (float64, bool) {
 		return float64(typed), true
 	case json.Number:
 		number, err := typed.Float64()
-		return number, err == nil
+		if err != nil {
+			var numErr *strconv.NumError
+			if errors.As(err, &numErr) && numErr.Err == strconv.ErrRange {
+				// Preserve overflow as a non-finite number so validation reports it
+				// as outside the finite-number contract instead of a type mismatch.
+				return number, true
+			}
+			return 0, false
+		}
+		return number, true
 	default:
 		return 0, false
 	}
@@ -501,7 +579,7 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 					fields = append(fields, FieldError{Field: entryPath, Message: "Card reference must contain a valid cardId UUID."})
 					continue
 				}
-				message, svcErr := s.validateCardReference(ctx, worldID, cardID, true)
+				message, svcErr := s.validateCardReference(ctx, actor, worldID, cardID, true)
 				if svcErr != nil {
 					return nil, svcErr
 				}
@@ -520,7 +598,7 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 						fields = append(fields, FieldError{Field: entryPath + "[" + strconv.Itoa(index) + "]", Message: "Card reference must contain a valid cardId UUID."})
 						continue
 					}
-					message, svcErr := s.validateCardReference(ctx, worldID, cardID, true)
+					message, svcErr := s.validateCardReference(ctx, actor, worldID, cardID, true)
 					if svcErr != nil {
 						return nil, svcErr
 					}
@@ -661,7 +739,7 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 		if values == nil {
 			values = map[string]any{}
 		}
-		normalized, propertyErrors, propertySvcErr := s.validateProperties(ctx, auth.world.ID, cardType.PropertyDefinitions, values, nil)
+		normalized, propertyErrors, propertySvcErr := s.validateProperties(ctx, actor, auth.world.ID, cardType.PropertyDefinitions, values, nil, nil)
 		if propertySvcErr != nil {
 			return Card{}, propertySvcErr
 		}
@@ -970,6 +1048,7 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 		effectiveType = CardType{ID: updated.TypeID, WorldID: auth.world.ID}
 	}
 	typeChanged := false
+	subtypeChanged := false
 	if req.TypeID != nil {
 		typeID := normalizeID(*req.TypeID)
 		if !validateUUID(typeID) {
@@ -1002,6 +1081,7 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 				} else {
 					updated.SubtypeID = nil
 					changed = append(changed, "subtypeId")
+					subtypeChanged = true
 				}
 			}
 		} else {
@@ -1017,6 +1097,7 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 				} else if updated.SubtypeID == nil || normalizeID(*updated.SubtypeID) != normalized {
 					updated.SubtypeID = &normalized
 					changed = append(changed, "subtypeId")
+					subtypeChanged = true
 				}
 			}
 		}
@@ -1024,6 +1105,7 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 		if updated.SubtypeID != nil && (!typeLoaded || !activeSubtypeOf(effectiveType, *updated.SubtypeID)) {
 			updated.SubtypeID = nil
 			changed = append(changed, "subtypeId")
+			subtypeChanged = true
 		}
 	}
 
@@ -1052,26 +1134,35 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 		}
 	}
 
-	if req.PropertiesSet || typeChanged {
+	if req.PropertiesSet || typeChanged || subtypeChanged {
 		values := cloneProperties(updated.Properties)
 		checkKeys := make(map[string]bool, len(values))
 		for key := range values {
-			// Existing references to soft-deleted Cards stay valid; only newly
-			// introduced or changed cardReference values are resolved.
-			checkKeys[key] = false
+			// Existing references to soft-deleted Cards stay valid on unrelated
+			// edits. Type changes revalidate the complete destination state.
+			checkKeys[key] = typeChanged
+		}
+		var retained map[string]any
+		if !typeChanged {
+			// Unchanged historical values whose definitions are no longer
+			// present may be retained without rewriting them, but they are
+			// never valid as new or modified input.
+			retained = current.Properties
 		}
 		if req.PropertiesSet {
 			values = cloneProperties(req.Properties)
 			checkKeys = make(map[string]bool, len(values))
 			for key, value := range values {
 				checkKeys[key] = true
-				if previous, existed := current.Properties[key]; existed && reflect.DeepEqual(value, previous) {
-					checkKeys[key] = false
+				if !typeChanged {
+					if previous, existed := current.Properties[key]; existed && propertyValuesEqual(value, previous) {
+						checkKeys[key] = false
+					}
 				}
 			}
 		}
 		normalized, propertyErrors, propertySvcErr := s.validateProperties(
-			ctx, auth.world.ID, effectiveType.PropertyDefinitions, values, checkKeys,
+			ctx, actor, auth.world.ID, effectiveType.PropertyDefinitions, values, checkKeys, retained,
 		)
 		if propertySvcErr != nil {
 			return Card{}, propertySvcErr

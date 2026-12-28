@@ -354,10 +354,23 @@ func (s *Service) UpdateCardType(ctx context.Context, actor accounts.Principal, 
 		if listErr != nil {
 			return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 		}
+		knownKeys := make(map[string]struct{}, len(current.PropertyDefinitions))
+		for _, definition := range current.PropertyDefinitions {
+			knownKeys[definition.Key] = struct{}{}
+		}
 		affectedKeys := make(map[string]struct{})
 		for _, card := range cards {
+			// Historical unknown keys already persisted on a Card are retained
+			// as archival data; only a definition update that newly invalidates
+			// a stored value conflicts.
+			retained := make(map[string]any)
+			for key, value := range card.Properties {
+				if _, known := knownKeys[key]; !known {
+					retained[key] = value
+				}
+			}
 			_, propertyErrors, propertySvcErr := s.validateProperties(
-				ctx, auth.world.ID, candidateDefinitions, card.Properties, map[string]bool{},
+				ctx, actor, auth.world.ID, candidateDefinitions, card.Properties, map[string]bool{}, retained,
 			)
 			if propertySvcErr != nil {
 				return CardType{}, propertySvcErr

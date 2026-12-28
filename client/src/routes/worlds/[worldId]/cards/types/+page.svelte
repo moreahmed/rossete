@@ -5,25 +5,49 @@
 	import { onMount } from 'svelte';
 	import {
 		CardApiError,
+		archiveCardTemplate,
 		archiveCardType,
+		createCardTemplate,
 		createCardType,
+		etagForCardTemplate,
 		etagForCardType,
+		getCardTemplate,
 		getCardType,
+		listCardTemplates,
 		listCardTypes,
+		reactivateCardTemplate,
 		reactivateCardType,
+		updateCardTemplate,
 		updateCardType,
 		type CardCapabilities,
 		type CardSubtype,
+		type CardTemplate,
 		type CardType
 	} from '#lib/api/cards.ts';
 	import { getWorld as fetchWorld, type World } from '#lib/api/worlds.ts';
 	import {
+		cardTemplateCreateDraftKey,
+		cardTemplateEditDraftKey,
 		cardTypeCreateDraftKey,
 		cardTypeEditDraftKey,
 		readCardDraft,
 		removeCardDraft,
 		writeCardDraft
 	} from '#lib/cards/drafts.ts';
+	import { cardPropertyDisplay } from '#lib/cards/form.ts';
+	import {
+		buildCardTemplatePatch,
+		buildCreateCardTemplateRequest,
+		cardTemplateToForm,
+		cloneContentBlocks,
+		duplicateTemplateForm,
+		emptyCardTemplateForm,
+		isCardTemplateFormPristine,
+		mapCardTemplateFieldErrors,
+		normalizeCardTemplateForm,
+		validateCardTemplateForm,
+		type CardTemplateFormValues
+	} from '#lib/cards/templates.ts';
 	import {
 		cardErrorText,
 		isCardConflict,
@@ -49,6 +73,8 @@
 	} from '#lib/cards/types.ts';
 	import { formatCardTimestamp, stableStringify } from '#lib/cards/util.ts';
 	import type { PageProps } from './$types';
+	import BlockList from '#lib/components/cards/BlockList.svelte';
+	import CardTemplateFormFields from '#lib/components/cards/CardTemplateFormFields.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 
 	let { data }: PageProps = $props();
@@ -60,6 +86,46 @@
 	let loadError = $state<PageErrorState | null>(null);
 	let loadedKey: string | null = null;
 	let requestSeq = 0;
+
+	let templates = $state<CardTemplate[]>([]);
+	let templatesLoading = $state(false);
+	let templateLoadError = $state<string | null>(null);
+	let reactivatingTemplateId = $state<string | null>(null);
+
+	let templateFormOpen = $state(false);
+	let templateFormMode = $state<'create' | 'edit'>('create');
+	let templateFormTypeId = $state('');
+	let templateEditingId = $state<string | null>(null);
+	let templateEditing = $state<CardTemplate | null>(null);
+	let templateForm = $state<CardTemplateFormValues>(emptyCardTemplateForm());
+	let templateBaselineJson = $state('');
+	let templateFieldErrors = $state<Record<string, string>>({});
+	let templateGeneralError = $state<string | null>(null);
+	let templateConflictMessage = $state<string | null>(null);
+	let templateSaving = $state(false);
+	let templateLoadingForm = $state(false);
+	let templateDraftReady = $state(false);
+	let templateDraftKey = $state('');
+	let templateDraftRestored = $state(false);
+	let templateDraftPending = $state(false);
+	let templateDraftUpdatedAt = $state<string | null>(null);
+	let templateCapturedEtag = $state('');
+	let templateDraftCopied = $state(false);
+	let templateDraftCopyError = $state<string | null>(null);
+	let templateFormNotice = $state<string | null>(null);
+
+	let templateViewOpen = $state(false);
+	let templateView = $state<CardTemplate | null>(null);
+	let templateViewLoading = $state(false);
+	let templateViewError = $state<string | null>(null);
+	let templateViewSeq = 0;
+
+	let archiveTemplateOpen = $state(false);
+	let archiveTemplateTarget = $state<CardTemplate | null>(null);
+	let archiveTemplateEtag = $state('');
+	let archiveTemplateError = $state<string | null>(null);
+	let archiveTemplateConflict = $state(false);
+	let archiveTemplateArchiving = $state(false);
 
 	let capabilities = $state<CardCapabilities>({
 		canCreate: null,
@@ -133,6 +199,72 @@
 			reactivatingTypeId
 		)
 	);
+	let activeTemplates = $derived(
+		templates.filter(
+			(template) =>
+				template.status === 'active' &&
+				types.some((type) => type.id === template.typeId && type.status !== 'archived')
+		)
+	);
+	let archivedTemplates = $derived(
+		canManage ? templates.filter((template) => template.status === 'archived') : []
+	);
+	let templateFormType = $derived(types.find((type) => type.id === templateFormTypeId) ?? null);
+	let templateActionBusy = $derived(
+		Boolean(
+			templateLoadingForm ||
+			templateSaving ||
+			archiveTemplateArchiving ||
+			reactivatingTemplateId
+		)
+	);
+	let templatePanelBusy = $derived(
+		Boolean(templateSaving || templateLoadingForm || templateFormOpen)
+	);
+
+	function typeTemplates(typeId: string): CardTemplate[] {
+		return templates.filter((template) => template.typeId === typeId);
+	}
+
+	function activeTypeTemplates(typeId: string): CardTemplate[] {
+		return activeTemplates.filter((template) => template.typeId === typeId);
+	}
+
+	function subtypeName(type: CardType | undefined, subtypeId: string | null | undefined): string {
+		if (!type || !subtypeId) return 'No subtype';
+		const subtype = type.subtypes.find((entry) => entry.id === subtypeId);
+		return subtype ? subtype.name : 'Unavailable subtype';
+	}
+
+	function templateTypeName(template: CardTemplate): string {
+		return types.find((type) => type.id === template.typeId)?.name ?? 'Unavailable type';
+	}
+
+	function templateSubtypeLabel(template: CardTemplate): string {
+		const type = types.find((entry) => entry.id === template.typeId);
+		return subtypeName(type, template.subtypeId);
+	}
+
+	function templatePropertyEntries(template: CardTemplate): {
+		key: string;
+		label: string;
+		value: string;
+	}[] {
+		const type = types.find((entry) => entry.id === template.typeId);
+		const definitions = type?.propertyDefinitions ?? [];
+		const entries = definitions.map((definition) => ({
+			key: definition.key,
+			label: definition.label,
+			value: cardPropertyDisplay(template.propertyValues?.[definition.key])
+		}));
+		const known = new Set(definitions.map((definition) => definition.key));
+		for (const [key, value] of Object.entries(template.propertyValues ?? {})) {
+			if (!known.has(key)) {
+				entries.push({ key, label: key, value: cardPropertyDisplay(value as never) });
+			}
+		}
+		return entries;
+	}
 
 	function mergeCapabilities(current: CardCapabilities, next: CardCapabilities): CardCapabilities {
 		return {
@@ -168,6 +300,42 @@
 
 	$effect(syncDraft);
 
+	function templateFormSnapshot(): CardTemplateFormValues {
+		return JSON.parse(JSON.stringify(templateForm)) as CardTemplateFormValues;
+	}
+
+	function syncTemplateDraft() {
+		if (!templateDraftReady || !templateDraftKey) return;
+		const serialized = JSON.stringify(templateForm);
+		void templateCapturedEtag;
+		const pendingValue = templateDraftPending;
+		if (serialized === templateBaselineJson) {
+			void removeCardDraft(templateDraftKey);
+			return;
+		}
+		const dataValue = JSON.parse(serialized) as CardTemplateFormValues;
+		void writeCardDraft({
+			key: templateDraftKey,
+			updatedAt: new Date().toISOString(),
+			data: dataValue,
+			pending: pendingValue,
+			baseEtag: templateCapturedEtag
+		});
+	}
+
+	$effect(syncTemplateDraft);
+
+	async function persistTemplateDraft() {
+		if (!templateDraftReady || !templateDraftKey) return;
+		await writeCardDraft({
+			key: templateDraftKey,
+			updatedAt: new Date().toISOString(),
+			data: templateFormSnapshot(),
+			pending: templateDraftPending,
+			baseEtag: templateCapturedEtag
+		});
+	}
+
 	async function persistFormDraft() {
 		if (!draftReady || !draftKey) return;
 		await writeCardDraft({
@@ -186,7 +354,12 @@
 		capabilities = mergeCapabilities(capabilities, result.capabilities);
 	}
 
-	async function restoreDraftOnLoad(id: string, seq: number, loadedTypes: CardType[]) {
+	async function restoreDraftOnLoad(
+		id: string,
+		seq: number,
+		loadedTypes: CardType[],
+		loadedTemplates: CardTemplate[]
+	) {
 		const createKey = cardTypeCreateDraftKey(id);
 		const createDraft = await readCardDraft<CardTypeFormValues>(createKey);
 		if (seq !== requestSeq) return;
@@ -240,6 +413,73 @@
 			draftReady = true;
 			return;
 		}
+
+		for (const type of loadedTypes) {
+			const key = cardTemplateCreateDraftKey(id, type.id);
+			const draft = await readCardDraft<CardTemplateFormValues>(key);
+			if (seq !== requestSeq) return;
+			if (!draft || !draft.data) continue;
+			const normalized = normalizeCardTemplateForm(draft.data);
+			if (isCardTemplateFormPristine(normalized)) continue;
+			if (!canManage || type.status === 'archived') continue;
+			resetTemplateFormState();
+			templateFormMode = 'create';
+			templateFormTypeId = type.id;
+			templateEditingId = null;
+			templateEditing = null;
+			templateForm = normalized;
+			templateBaselineJson = JSON.stringify(emptyCardTemplateForm());
+			templateCapturedEtag = '';
+			templateDraftKey = key;
+			templateDraftRestored = true;
+			templateDraftPending = Boolean(draft.pending);
+			templateDraftUpdatedAt = draft.updatedAt ?? null;
+			templateFieldErrors = {};
+			templateGeneralError = draft.pending
+				? 'Pending Card template draft restored from this browser — it has not been saved to the server.'
+				: null;
+			templateConflictMessage = null;
+			templateFormOpen = true;
+			templateDraftReady = true;
+			formOpen = false;
+			return;
+		}
+		for (const template of loadedTemplates) {
+			if (!canManage || template.status !== 'active') continue;
+			const type = loadedTypes.find((entry) => entry.id === template.typeId);
+			if (!type) continue;
+			const key = cardTemplateEditDraftKey(id, template.id);
+			const draft = await readCardDraft<CardTemplateFormValues>(key);
+			if (seq !== requestSeq) return;
+			if (!draft || !draft.data) continue;
+			const serverForm = cardTemplateToForm(template, type);
+			const normalized = normalizeCardTemplateForm(draft.data);
+			if (stableStringify(normalized) === stableStringify(serverForm)) continue;
+			resetTemplateFormState();
+			templateFormMode = 'edit';
+			templateFormTypeId = type.id;
+			templateEditingId = template.id;
+			templateEditing = template;
+			templateForm = normalized;
+			templateBaselineJson = JSON.stringify(serverForm);
+			const serverEtag = etagForCardTemplate(template);
+			templateCapturedEtag = draft.baseEtag || serverEtag;
+			templateDraftKey = key;
+			templateDraftRestored = true;
+			templateDraftPending = Boolean(draft.pending);
+			templateDraftUpdatedAt = draft.updatedAt ?? null;
+			templateFieldErrors = {};
+			templateGeneralError = draft.pending
+				? 'Pending Card template draft restored from this browser — it has not been saved to the server.'
+				: templateCapturedEtag !== serverEtag
+					? 'Draft restored from this browser against an older server version. Saving uses the captured version and reports a conflict instead of overwriting newer changes.'
+					: null;
+			templateConflictMessage = null;
+			templateFormOpen = true;
+			templateDraftReady = true;
+			formOpen = false;
+			return;
+		}
 	}
 
 	async function loadPage(id: string) {
@@ -251,6 +491,15 @@
 		pageStatus = null;
 		world = null;
 		types = [];
+		templates = [];
+		templatesLoading = true;
+		templateLoadError = null;
+		resetTemplateFormState();
+		templateViewSeq += 1;
+		templateViewOpen = false;
+		templateView = null;
+		archiveTemplateOpen = false;
+		archiveTemplateTarget = null;
 		formOpen = false;
 		draftReady = false;
 		draftKey = '';
@@ -261,21 +510,62 @@
 			canManageTypes: null
 		};
 		try {
-			const [worldResult, typesResult] = await Promise.all([
+			const templatesPromise = listCardTemplates(id, { includeArchived: true }).then(
+				(result) => ({ result, error: null as unknown }),
+				(error) => ({ result: null, error })
+			);
+			const [worldResult, typesResult, templateOutcome] = await Promise.all([
 				fetchWorld(id),
-				listCardTypes(id, { includeArchived: true })
+				listCardTypes(id, { includeArchived: true }),
+				templatesPromise
 			]);
 			if (seq !== requestSeq) return;
 			world = worldResult.world;
 			types = typesResult.items;
 			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
-			await restoreDraftOnLoad(id, seq, types);
+			if (templateOutcome.result) {
+				templates = templateOutcome.result.items;
+				capabilities = mergeCapabilities(capabilities, templateOutcome.result.capabilities);
+			} else {
+				templates = [];
+				templateLoadError = `Unable to load Card templates. ${cardErrorText(templateOutcome.error)}`;
+			}
+			await restoreDraftOnLoad(id, seq, types, templates);
 		} catch (error) {
 			if (seq !== requestSeq) return;
 			loadError = toCardPageError(error, 'Unable to load Card types', 'World not found');
 		} finally {
-			if (seq === requestSeq) loading = false;
+			if (seq === requestSeq) {
+				loading = false;
+				templatesLoading = false;
+			}
 		}
+	}
+
+	async function reloadTemplates() {
+		if (!worldId || templatesLoading) return;
+		const seq = requestSeq;
+		templatesLoading = true;
+		templateLoadError = null;
+		try {
+			const result = await listCardTemplates(worldId, { includeArchived: true });
+			if (seq !== requestSeq) return;
+			templates = result.items;
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+		} catch (error) {
+			if (seq !== requestSeq) return;
+			templateLoadError = `Unable to load Card templates. ${cardErrorText(error)}`;
+		} finally {
+			if (seq === requestSeq) templatesLoading = false;
+		}
+	}
+
+	async function refreshTemplates(id: string, seq = requestSeq) {
+		const result = await listCardTemplates(id, { includeArchived: true });
+		if (seq !== requestSeq) return;
+		templates = result.items;
+		capabilities = mergeCapabilities(capabilities, result.capabilities);
+		templateLoadError = null;
 	}
 
 	function syncRoute() {
@@ -905,6 +1195,481 @@
 		}
 	}
 
+	function resetTemplateFormState() {
+		templateDraftReady = false;
+		templateDraftKey = '';
+		templateFormOpen = false;
+		templateFormMode = 'create';
+		templateFormTypeId = '';
+		templateEditingId = null;
+		templateEditing = null;
+		templateForm = emptyCardTemplateForm();
+		templateBaselineJson = '';
+		templateFieldErrors = {};
+		templateGeneralError = null;
+		templateConflictMessage = null;
+		templateDraftRestored = false;
+		templateDraftPending = false;
+		templateDraftUpdatedAt = null;
+		templateDraftCopied = false;
+		templateDraftCopyError = null;
+		templateFormNotice = null;
+		templateCapturedEtag = '';
+	}
+
+	function closeTemplateForm() {
+		if (templateSaving) return;
+		resetTemplateFormState();
+	}
+
+	async function openCreateTemplateForm(
+		type: CardType,
+		prefill: CardTemplateFormValues | null = null
+	) {
+		if (!canManage || templateLoadingForm || templateSaving) return;
+		pageAlert = null;
+		pageStatus = null;
+		templateLoadingForm = true;
+		try {
+			resetTemplateFormState();
+			templateFormMode = 'create';
+			templateFormTypeId = type.id;
+			templateEditingId = null;
+			templateEditing = null;
+			templateForm = prefill ? normalizeCardTemplateForm(prefill) : emptyCardTemplateForm();
+			templateBaselineJson = JSON.stringify(emptyCardTemplateForm());
+			templateCapturedEtag = '';
+			templateDraftKey = cardTemplateCreateDraftKey(worldId, type.id);
+			if (!prefill) {
+				const saved = await readCardDraft<CardTemplateFormValues>(templateDraftKey);
+				if (saved && saved.data) {
+					const normalized = normalizeCardTemplateForm(saved.data);
+					if (!isCardTemplateFormPristine(normalized)) {
+						templateForm = normalized;
+						templateDraftRestored = true;
+						templateDraftPending = Boolean(saved.pending);
+						templateDraftUpdatedAt = saved.updatedAt ?? null;
+						if (templateDraftPending) {
+							templateGeneralError =
+								'Pending Card template draft restored from this browser — it has not been saved to the server.';
+						}
+					}
+				}
+			}
+			templateFormOpen = true;
+			templateDraftReady = true;
+		} finally {
+			templateLoadingForm = false;
+		}
+	}
+
+	async function openEditTemplateForm(template: CardTemplate) {
+		if (!canManage || templateLoadingForm || templateSaving) return;
+		pageAlert = null;
+		pageStatus = null;
+		templateLoadingForm = true;
+		try {
+			const result = await getCardTemplate(worldId, template.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.template;
+			templates = templates.map((entry) => (entry.id === latest.id ? latest : entry));
+			if (latest.status !== 'active') {
+				pageAlert = 'Archived Card templates must be reactivated before editing.';
+				return;
+			}
+			const type = types.find((entry) => entry.id === latest.typeId) ?? null;
+			if (!type) {
+				pageAlert = 'The Card type for this template is unavailable.';
+				return;
+			}
+			resetTemplateFormState();
+			templateFormMode = 'edit';
+			templateFormTypeId = type.id;
+			templateEditingId = latest.id;
+			templateEditing = latest;
+			const serverForm = cardTemplateToForm(latest, type);
+			templateForm = serverForm;
+			templateBaselineJson = JSON.stringify(serverForm);
+			const serverEtag = etagForCardTemplate(latest, result.etag);
+			templateCapturedEtag = serverEtag;
+			templateDraftKey = cardTemplateEditDraftKey(worldId, latest.id);
+			const saved = await readCardDraft<CardTemplateFormValues>(templateDraftKey);
+			if (saved && saved.data) {
+				const normalized = normalizeCardTemplateForm(saved.data);
+				if (stableStringify(normalized) !== stableStringify(serverForm)) {
+					templateForm = normalized;
+					templateCapturedEtag = saved.baseEtag || serverEtag;
+					templateDraftRestored = true;
+					templateDraftPending = Boolean(saved.pending);
+					templateDraftUpdatedAt = saved.updatedAt ?? null;
+					if (templateDraftPending) {
+						templateGeneralError =
+							'Pending Card template draft restored from this browser — it has not been saved to the server.';
+					} else if (templateCapturedEtag !== serverEtag) {
+						templateGeneralError =
+							'Draft restored from this browser against an older server version. Saving uses the captured version and reports a conflict instead of overwriting newer changes.';
+					}
+				}
+			}
+			templateFormOpen = true;
+			templateDraftReady = true;
+		} catch (error) {
+			pageAlert = cardErrorText(error);
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		} finally {
+			templateLoadingForm = false;
+		}
+	}
+
+	async function duplicateTemplate(template: CardTemplate) {
+		if (!canManage || templateLoadingForm || templateSaving) return;
+		if (template.status !== 'active') return;
+		const type = types.find((entry) => entry.id === template.typeId) ?? null;
+		if (!type || type.status === 'archived') {
+			pageAlert = 'Card templates can only be duplicated within an active Card type.';
+			return;
+		}
+		await openCreateTemplateForm(type, duplicateTemplateForm(template, type));
+		if (templateFormOpen) {
+			templateFormNotice = `Duplicated from "${template.name}". Save to create the new template.`;
+		}
+	}
+
+	async function discardTemplateDraft() {
+		if (templateSaving || !templateFormOpen || !templateDraftKey) return;
+		if (templateFormMode === 'edit' && templateEditing && templateFormType) {
+			const serverForm = cardTemplateToForm(templateEditing, templateFormType);
+			templateDraftReady = false;
+			templateForm = serverForm;
+			templateBaselineJson = JSON.stringify(serverForm);
+			templateCapturedEtag = etagForCardTemplate(templateEditing);
+			templateFieldErrors = {};
+			templateGeneralError = null;
+			templateConflictMessage = null;
+			templateDraftRestored = false;
+			templateDraftPending = false;
+			templateDraftUpdatedAt = null;
+			templateDraftCopied = false;
+			templateDraftCopyError = null;
+			templateFormNotice =
+				'Local template draft discarded. The form shows the last loaded server version.';
+			await removeCardDraft(templateDraftKey);
+			templateDraftReady = true;
+		} else {
+			templateDraftReady = false;
+			templateForm = emptyCardTemplateForm();
+			templateBaselineJson = JSON.stringify(templateForm);
+			templateFieldErrors = {};
+			templateGeneralError = null;
+			templateConflictMessage = null;
+			templateDraftRestored = false;
+			templateDraftPending = false;
+			templateDraftUpdatedAt = null;
+			templateDraftCopied = false;
+			templateDraftCopyError = null;
+			templateCapturedEtag = '';
+			templateFormNotice = 'Local template draft discarded.';
+			await removeCardDraft(templateDraftKey);
+			templateDraftReady = true;
+		}
+	}
+
+	async function copyTemplateDraft() {
+		templateDraftCopied = false;
+		templateDraftCopyError = null;
+		const draft = {
+			worldId,
+			mode: templateFormMode,
+			typeId: templateFormTypeId,
+			templateId: templateEditingId,
+			baseEtag: templateCapturedEtag,
+			...templateFormSnapshot()
+		};
+		try {
+			if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+			await navigator.clipboard.writeText(JSON.stringify(draft, null, 2));
+			templateDraftCopied = true;
+		} catch {
+			templateDraftCopyError =
+				'Unable to copy automatically. Select the values in the form to copy them.';
+		}
+	}
+
+	async function reloadTemplateLatest() {
+		if (!templateEditingId || templateSaving) return;
+		try {
+			const result = await getCardTemplate(worldId, templateEditingId);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const latest = result.template;
+			templates = templates.map((entry) => (entry.id === latest.id ? latest : entry));
+			const type = types.find((entry) => entry.id === latest.typeId) ?? null;
+			if (!type) {
+				templateGeneralError = 'The Card type for this template is unavailable.';
+				return;
+			}
+			templateDraftReady = false;
+			templateEditing = latest;
+			templateFormTypeId = type.id;
+			const serverForm = cardTemplateToForm(latest, type);
+			templateForm = serverForm;
+			templateBaselineJson = JSON.stringify(serverForm);
+			templateCapturedEtag = etagForCardTemplate(latest, result.etag);
+			templateFieldErrors = {};
+			templateGeneralError = null;
+			templateConflictMessage = null;
+			templateDraftRestored = false;
+			templateDraftPending = false;
+			templateDraftUpdatedAt = null;
+			templateDraftCopied = false;
+			templateDraftCopyError = null;
+			await removeCardDraft(templateDraftKey);
+			templateFormNotice = 'Loaded the latest server version and discarded the local draft.';
+			templateDraftReady = true;
+		} catch (error) {
+			templateGeneralError = cardErrorText(error);
+		}
+	}
+
+	function dismissTemplateConflict() {
+		templateConflictMessage = null;
+	}
+
+	async function submitTemplateForm(event: SubmitEvent) {
+		event.preventDefault();
+		if (templateSaving || !worldId || !canManage) return;
+
+		templateGeneralError = null;
+		templateConflictMessage = null;
+		templateDraftCopied = false;
+		templateDraftCopyError = null;
+		templateFormNotice = null;
+
+		const type = templateFormType;
+		if (!type || type.status === 'archived') {
+			templateGeneralError =
+				'Card templates can only be created or edited for active Card types.';
+			return;
+		}
+		const validation = validateCardTemplateForm(
+			templateForm,
+			type,
+			templateFormMode === 'edit' ? templateEditing : null
+		);
+		templateFieldErrors = validation;
+		if (Object.keys(validation).length > 0) {
+			await persistTemplateDraft();
+			return;
+		}
+
+		await persistTemplateDraft();
+		templateSaving = true;
+		try {
+			if (templateFormMode === 'create') {
+				const result = await createCardTemplate(
+					worldId,
+					buildCreateCardTemplateRequest(templateForm, type)
+				);
+				templateDraftReady = false;
+				await removeCardDraft(templateDraftKey);
+				templates = [...templates.filter((entry) => entry.id !== result.template.id), result.template];
+				capabilities = mergeCapabilities(capabilities, result.capabilities);
+				const createdName = result.template.name;
+				const typeName = type.name;
+				resetTemplateFormState();
+				pageStatus = `Card template "${createdName}" created for ${typeName}.`;
+			} else if (templateEditingId && templateEditing) {
+				const patch = buildCardTemplatePatch(templateForm, templateEditing, type);
+				if (Object.keys(patch).length === 0) {
+					templateGeneralError = 'No changes to save. Edit the template before saving.';
+					return;
+				}
+				const result = await updateCardTemplate(
+					worldId,
+					templateEditingId,
+					patch,
+					templateCapturedEtag || etagForCardTemplate(templateEditing)
+				);
+				templateDraftReady = false;
+				await removeCardDraft(templateDraftKey);
+				templates = templates.map((entry) =>
+					entry.id === result.template.id ? result.template : entry
+				);
+				capabilities = mergeCapabilities(capabilities, result.capabilities);
+				const updatedName = result.template.name;
+				resetTemplateFormState();
+				pageStatus = `Card template "${updatedName}" updated.`;
+			}
+		} catch (error) {
+			if (error instanceof CardApiError) {
+				const { mapped, unmapped } = mapCardTemplateFieldErrors(error.fieldErrors);
+				templateFieldErrors = mapped;
+				const generalMapped = [mapped.status, mapped.request, mapped.typeId]
+					.filter(Boolean)
+					.join(' ');
+				if (isCardConflict(error)) {
+					templateConflictMessage = cardErrorText(error);
+					templateGeneralError =
+						[unmapped.join(' '), generalMapped].filter(Boolean).join(' ') || null;
+				} else if (isCardOfflineError(error)) {
+					templateDraftPending = true;
+					templateGeneralError = `${operationErrorMessage(error, unmapped)} The Card template draft is pending and has not been saved to the server. Retry when the connection returns.`;
+				} else if (
+					Object.keys(mapped).length === 0 ||
+					unmapped.length > 0 ||
+					error.status === 401 ||
+					error.status === 403 ||
+					generalMapped
+				) {
+					templateGeneralError = [operationErrorMessage(error, unmapped), generalMapped]
+						.filter(Boolean)
+						.join(' ');
+				} else {
+					templateGeneralError = unmapped.length > 0 ? unmapped.join(' ') : null;
+				}
+				if (error.status === 401 || error.status === 403) permissionDenied = true;
+				await persistTemplateDraft();
+			} else {
+				templateGeneralError = 'An unexpected error occurred. Try again.';
+				await persistTemplateDraft();
+			}
+		} finally {
+			templateSaving = false;
+		}
+	}
+
+	async function openTemplateView(template: CardTemplate) {
+		templateViewSeq += 1;
+		const seq = templateViewSeq;
+		templateViewOpen = true;
+		templateView = template;
+		templateViewLoading = true;
+		templateViewError = null;
+		try {
+			const result = await getCardTemplate(worldId, template.id);
+			if (seq !== templateViewSeq) return;
+			templateView = result.template;
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			templates = templates.map((entry) =>
+				entry.id === result.template.id ? result.template : entry
+			);
+		} catch (error) {
+			if (seq !== templateViewSeq) return;
+			templateView = null;
+			templateViewError = cardErrorText(error);
+		} finally {
+			if (seq === templateViewSeq) templateViewLoading = false;
+		}
+	}
+
+	function closeTemplateView() {
+		templateViewSeq += 1;
+		templateViewOpen = false;
+		templateView = null;
+		templateViewLoading = false;
+		templateViewError = null;
+	}
+
+	async function openArchiveTemplate(template: CardTemplate) {
+		if (!canManage || archiveTemplateArchiving) return;
+		pageAlert = null;
+		pageStatus = null;
+		archiveTemplateError = null;
+		archiveTemplateConflict = false;
+		try {
+			const result = await getCardTemplate(worldId, template.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			archiveTemplateTarget = result.template;
+			archiveTemplateEtag = etagForCardTemplate(result.template, result.etag);
+			archiveTemplateOpen = true;
+		} catch (error) {
+			pageAlert = cardErrorText(error);
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		}
+	}
+
+	function closeArchiveTemplateDialog() {
+		if (archiveTemplateArchiving) return;
+		archiveTemplateOpen = false;
+		archiveTemplateTarget = null;
+		archiveTemplateEtag = '';
+		archiveTemplateError = null;
+		archiveTemplateConflict = false;
+	}
+
+	async function reloadArchiveTemplateTarget() {
+		if (!archiveTemplateTarget || archiveTemplateArchiving) return;
+		try {
+			const result = await getCardTemplate(worldId, archiveTemplateTarget.id);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			archiveTemplateTarget = result.template;
+			archiveTemplateEtag = etagForCardTemplate(result.template, result.etag);
+			templates = templates.map((entry) =>
+				entry.id === result.template.id ? result.template : entry
+			);
+			archiveTemplateError = null;
+			archiveTemplateConflict = false;
+		} catch (error) {
+			archiveTemplateError = cardErrorText(error);
+		}
+	}
+
+	async function confirmArchiveTemplate() {
+		if (!archiveTemplateTarget || archiveTemplateArchiving) return;
+		archiveTemplateArchiving = true;
+		archiveTemplateError = null;
+		archiveTemplateConflict = false;
+		try {
+			await archiveCardTemplate(worldId, archiveTemplateTarget.id, archiveTemplateEtag);
+			const archivedName = archiveTemplateTarget.name;
+			archiveTemplateOpen = false;
+			archiveTemplateTarget = null;
+			archiveTemplateEtag = '';
+			await refreshTemplates(worldId);
+			pageStatus = `Card template "${archivedName}" archived. Existing Cards and subtypes keep their values; reactivate the template from Archived Card templates to make it selectable again.`;
+		} catch (error) {
+			if (isCardConflict(error)) {
+				archiveTemplateConflict = true;
+				archiveTemplateError = `${cardErrorText(error)} The Card template was not archived. Reload the latest template and try again.`;
+			} else {
+				archiveTemplateError = `${cardErrorText(error)} The Card template was not archived.`;
+			}
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		} finally {
+			archiveTemplateArchiving = false;
+		}
+	}
+
+	async function reactivateTemplate(template: CardTemplate) {
+		if (!canManage || templateActionBusy) return;
+		pageAlert = null;
+		pageStatus = null;
+		reactivatingTemplateId = template.id;
+		try {
+			const result = await reactivateCardTemplate(
+				worldId,
+				template.id,
+				etagForCardTemplate(template)
+			);
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			templates = templates.map((entry) =>
+				entry.id === result.template.id ? result.template : entry
+			);
+			pageStatus = `Card template "${result.template.name}" reactivated and is available for new Card drafts.`;
+		} catch (error) {
+			pageAlert = `${cardErrorText(error)} The Card template was not reactivated.`;
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+			if (
+				error instanceof CardApiError &&
+				(error.status === 404 || error.status === 409 || error.status === 412)
+			) {
+				await refreshTemplates(worldId).catch(() => undefined);
+				if (error.status === 409) await refreshTypes(worldId).catch(() => undefined);
+			}
+		} finally {
+			reactivatingTemplateId = null;
+		}
+	}
+
 	function subtypeError(index: number): string | undefined {
 		return fieldErrors[`subtype.${index}`];
 	}
@@ -983,6 +1748,23 @@
 				onclick={() => (pageAlert = null)}
 			>
 				Dismiss
+			</button>
+		</div>
+	{/if}
+
+	{#if templateLoadError}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+		>
+			<span>{templateLoadError}</span>
+			<button
+				type="button"
+				class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+				disabled={templatesLoading}
+				onclick={() => void reloadTemplates()}
+			>
+				Retry templates
 			</button>
 		</div>
 	{/if}
@@ -1525,6 +2307,186 @@
 			</section>
 		{/if}
 
+		{#if templateFormOpen && canManage && templateFormType}
+			<section class="rs-panel space-y-5 p-5" aria-labelledby="card-template-form-heading">
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div>
+						<h2
+							id="card-template-form-heading"
+							class="text-lg font-semibold text-foreground"
+						>
+							{templateFormMode === 'create'
+								? 'Create Card template'
+								: `Edit ${templateEditing?.name ?? 'Card template'}`}
+						</h2>
+						<p class="mt-1 text-sm text-muted-foreground">
+							{templateFormMode === 'create'
+								? `Create a reusable template for the ${templateFormType.name} Card type.`
+								: `Editing version ${templateEditing?.version ?? 'unknown'} with base version ${templateCapturedEtag || 'unknown'} for ${templateFormType.name}.`}
+						</p>
+					</div>
+					<button
+						type="button"
+						class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+						disabled={templateSaving}
+						onclick={closeTemplateForm}
+					>
+						Close form
+					</button>
+				</div>
+
+				{#if templateLoadingForm}
+					<div role="status" class="text-sm text-muted-foreground">Loading Card template…</div>
+				{/if}
+
+				{#if templateFormNotice}
+					<div
+						role="status"
+						class="rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+					>
+						{templateFormNotice}
+					</div>
+				{/if}
+
+				{#if templateDraftRestored}
+					<div
+						role="status"
+						class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+					>
+						<span>
+							Draft restored from this browser{templateDraftUpdatedAt
+								? ` (saved ${formatCardTimestamp(templateDraftUpdatedAt)})`
+								: ''}.{templateFormMode === 'edit' && templateCapturedEtag
+								? ` Saving checks base version ${templateCapturedEtag}.`
+								: ''}
+						</span>
+						<button
+							type="button"
+							class="rounded-md border border-info/40 px-2.5 py-1 text-xs font-medium hover:bg-info/10 disabled:opacity-60"
+							disabled={templateSaving}
+							onclick={() => void discardTemplateDraft()}
+						>
+							Discard draft
+						</button>
+					</div>
+				{/if}
+
+				{#if templateDraftPending}
+					<div
+						role="status"
+						class="rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning"
+					>
+						Pending — this Card template draft has not been saved to the server.
+					</div>
+				{/if}
+
+				{#if templateConflictMessage}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+					>
+						<p class="font-medium">Conflict: {templateConflictMessage}</p>
+						<p class="mt-1">
+							The server rejected this Card template change. Property values and blocks are
+							validated against the current Card type, and subtype/template names may conflict
+							with newer changes. Your local template draft is still in the form.
+						</p>
+						<div class="mt-3 flex flex-wrap items-center gap-2">
+							{#if templateFormMode === 'edit'}
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+									disabled={templateSaving}
+									onclick={() => void reloadTemplateLatest()}
+								>
+									Reload latest
+								</button>
+							{/if}
+							<button
+								type="button"
+								class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+								onclick={() => void copyTemplateDraft()}
+							>
+								Copy template draft
+							</button>
+							<button
+								type="button"
+								class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+								onclick={dismissTemplateConflict}
+							>
+								Keep my draft
+							</button>
+						</div>
+					</div>
+				{/if}
+
+				{#if templateDraftCopied}
+					<p role="status" class="text-xs text-success">Card template draft copied to the clipboard.</p>
+				{/if}
+				{#if templateDraftCopyError}
+					<p role="alert" class="text-xs text-danger">{templateDraftCopyError}</p>
+				{/if}
+
+				{#if templateGeneralError}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+					>
+						{templateGeneralError}
+					</div>
+				{/if}
+
+				<form class="space-y-5" onsubmit={submitTemplateForm} novalidate>
+					<CardTemplateFormFields
+						bind:values={templateForm}
+						bind:errors={templateFieldErrors}
+						cardType={templateFormType}
+						{worldId}
+						disabled={templateSaving}
+						originalTemplate={templateEditing}
+					/>
+
+					<div class="flex flex-wrap items-center gap-2">
+						<button
+							type="submit"
+							class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
+							disabled={templateSaving}
+						>
+							{templateSaving
+								? templateFormMode === 'create'
+									? 'Creating template…'
+									: 'Saving template…'
+								: templateFormMode === 'create'
+									? templateDraftPending
+										? 'Retry create'
+										: 'Create Card template'
+									: templateDraftPending
+										? 'Retry save'
+										: 'Save Card template'}
+						</button>
+						<button
+							type="button"
+							class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+							disabled={templateSaving}
+							onclick={closeTemplateForm}
+						>
+							Cancel
+						</button>
+						{#if templateDraftRestored}
+							<button
+								type="button"
+								class="inline-flex min-h-9 items-center justify-center rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-60"
+								disabled={templateSaving}
+								onclick={() => void discardTemplateDraft()}
+							>
+								Discard draft
+							</button>
+						{/if}
+					</div>
+				</form>
+			</section>
+		{/if}
+
 		<section class="rs-panel overflow-hidden" aria-labelledby="active-card-types-heading">
 			<div class="border-b border-border px-4 py-3">
 				<h2 id="active-card-types-heading" class="text-base font-semibold text-foreground">
@@ -1653,6 +2615,127 @@
 									{:else}
 										<p class="mt-2 text-xs text-subtle">No property definitions.</p>
 									{/if}
+
+									<div
+										class="mt-4 rounded-lg border border-border bg-surface-2 p-3"
+										aria-label={`Templates for ${type.name}`}
+									>
+										<div class="flex flex-wrap items-center justify-between gap-2">
+											<div>
+												<h4 class="text-sm font-semibold text-foreground">Templates</h4>
+												<p class="mt-0.5 text-xs text-muted-foreground">
+													Reusable templates for {type.name}. Templates can be created for every
+													active type, including types without starter templates.
+												</p>
+											</div>
+											{#if canManage}
+												<button
+													type="button"
+													class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+													aria-label={`Create a new template for ${type.name}`}
+													disabled={templateActionBusy || templateFormOpen}
+													onclick={() => void openCreateTemplateForm(type)}
+												>
+													Create a new template
+												</button>
+											{/if}
+										</div>
+
+										{#if templatesLoading && templates.length === 0}
+											<p role="status" class="mt-3 text-sm text-muted-foreground">
+												Loading templates…
+											</p>
+										{:else if templateLoadError}
+											<p class="mt-3 text-xs text-danger">
+												Templates are unavailable until template loading succeeds.
+											</p>
+										{:else}
+											{@const typeActiveTemplates = activeTypeTemplates(type.id)}
+											{#if typeActiveTemplates.length === 0}
+												{#if type.name.toLowerCase() === 'species' && activeSubtypes.length === 0}
+													<p class="mt-3 text-sm text-muted-foreground">
+														Species has no starter subtypes or templates yet. Create a new
+														template to define reusable Species content.
+													</p>
+												{:else}
+													<p class="mt-3 text-sm text-muted-foreground">
+														No active templates for this type yet.{#if canManage}
+															Create a new template to prepare reusable property values and content
+															blocks.{/if}
+													</p>
+												{/if}
+											{:else}
+												<ul class="mt-3 space-y-2">
+													{#each typeActiveTemplates as template (template.id)}
+														<li class="rounded-md border border-border bg-surface px-3 py-2">
+															<div class="flex flex-wrap items-start justify-between gap-2">
+																<div class="min-w-0">
+																	<div class="flex flex-wrap items-center gap-2">
+																		<h5 class="text-sm font-medium text-foreground">
+																			{template.name}
+																		</h5>
+																		<span
+																			class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+																		>
+																			Active
+																		</span>
+																		<span class="text-xs text-muted-foreground">
+																			Version {template.version}
+																		</span>
+																	</div>
+																	<p class="mt-1 text-xs text-muted-foreground">
+																		Default subtype: {subtypeName(type, template.subtypeId)} · {Object.keys(
+																			template.propertyValues ?? {}
+																		).length} property values · {template.contentBlocks?.length ?? 0} content
+																		blocks
+																	</p>
+																</div>
+																<div class="flex flex-wrap items-center gap-1.5">
+																	<button
+																		type="button"
+																		class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+																		aria-label={`View template ${template.name}`}
+																		onclick={() => void openTemplateView(template)}
+																	>
+																		View
+																	</button>
+																	{#if canManage}
+																		<button
+																			type="button"
+																			class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+																			aria-label={`Edit template ${template.name}`}
+																			disabled={templateActionBusy}
+																			onclick={() => void openEditTemplateForm(template)}
+																		>
+																			Edit
+																		</button>
+																		<button
+																			type="button"
+																			class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+																			aria-label={`Duplicate template ${template.name}`}
+																			disabled={templateActionBusy}
+																			onclick={() => void duplicateTemplate(template)}
+																		>
+																			Duplicate
+																		</button>
+																		<button
+																			type="button"
+																			class="inline-flex min-h-8 items-center justify-center rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+																			aria-label={`Archive template ${template.name}`}
+																			disabled={templateActionBusy}
+																			onclick={() => void openArchiveTemplate(template)}
+																		>
+																			Archive
+																		</button>
+																	{/if}
+																</div>
+															</div>
+														</li>
+													{/each}
+												</ul>
+											{/if}
+										{/if}
+									</div>
 								</div>
 								{#if canManage}
 									<div class="flex flex-wrap items-center gap-2">
@@ -1771,6 +2854,76 @@
 										onclick={() => void reactivateType(type)}
 									>
 										{reactivatingTypeId === type.id ? 'Reactivating…' : 'Reactivate type'}
+									</button>
+								</div>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			</section>
+		{/if}
+
+		{#if canManage && archivedTemplates.length > 0}
+			<section
+				class="rs-panel overflow-hidden"
+				aria-labelledby="archived-card-templates-heading"
+			>
+				<div class="border-b border-border px-4 py-3">
+					<h2
+						id="archived-card-templates-heading"
+						class="text-base font-semibold text-foreground"
+					>
+						Archived Card templates
+					</h2>
+					<p class="mt-1 text-xs text-muted-foreground">
+						{archivedTemplates.length} archived {archivedTemplates.length === 1
+							? 'template'
+							: 'templates'}. Archived templates stay available for reference and can be
+						reactivated for new Card drafts.
+					</p>
+				</div>
+				<ul class="divide-y divide-border">
+					{#each archivedTemplates as template (template.id)}
+						<li class="p-4">
+							<div class="flex flex-wrap items-start justify-between gap-4">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-base font-semibold text-foreground">{template.name}</h3>
+										<span
+											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+										>
+											Archived
+										</span>
+										<span class="text-xs text-muted-foreground">Version {template.version}</span>
+									</div>
+									<div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+										<span>Type: {templateTypeName(template)}</span>
+										<span aria-hidden="true">·</span>
+										<span>Default subtype: {templateSubtypeLabel(template)}</span>
+										<span aria-hidden="true">·</span>
+										<span>
+											{Object.keys(template.propertyValues ?? {}).length} property values ·
+											{template.contentBlocks?.length ?? 0} content blocks
+										</span>
+									</div>
+								</div>
+								<div class="flex flex-wrap items-center gap-2">
+									<button
+										type="button"
+										class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+										aria-label={`View archived template ${template.name}`}
+										onclick={() => void openTemplateView(template)}
+									>
+										View
+									</button>
+									<button
+										type="button"
+										class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-60"
+										aria-label={`Reactivate template ${template.name}`}
+										disabled={templateActionBusy}
+										onclick={() => void reactivateTemplate(template)}
+									>
+										{reactivatingTemplateId === template.id ? 'Reactivating…' : 'Reactivate'}
 									</button>
 								</div>
 							</div>
@@ -1923,6 +3076,162 @@
 					onclick={() => void confirmArchiveSubtype()}
 				>
 					{subtypeArchiving ? 'Archiving subtype…' : 'Archive subtype'}
+				</button>
+			{/if}
+		{/snippet}
+	</Modal>
+
+	<Modal
+		id="view-card-template"
+		open={templateViewOpen}
+		title={templateView?.name ?? 'Card template'}
+		description="Reusable template details for new Card drafts."
+		onclose={closeTemplateView}
+	>
+		{#if templateViewLoading && !templateView}
+			<p role="status" class="text-sm text-muted-foreground">Loading Card template…</p>
+		{:else if templateViewError}
+			<div
+				role="alert"
+				class="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2.5 text-sm text-danger"
+			>
+				{templateViewError}
+			</div>
+		{:else if templateView}
+			<div class="space-y-4 text-sm">
+				<div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+					<span
+						class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-foreground"
+					>
+						{templateView.status === 'archived' ? 'Archived' : 'Active'}
+					</span>
+					<span>Version {templateView.version}</span>
+					<span aria-hidden="true">·</span>
+					<span>Type: {templateTypeName(templateView)}</span>
+					<span aria-hidden="true">·</span>
+					<span>Default subtype: {templateSubtypeLabel(templateView)}</span>
+				</div>
+
+				{#if templateViewLoading}
+					<p role="status" class="text-xs text-muted-foreground">Refreshing template…</p>
+				{/if}
+
+				<div>
+					<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+						Property values
+					</h3>
+					{#if templatePropertyEntries(templateView).length === 0}
+						<p class="mt-1.5 text-muted-foreground">No property values stored.</p>
+					{:else}
+						<dl class="mt-2 space-y-1.5">
+							{#each templatePropertyEntries(templateView) as entry (entry.key)}
+								<div class="flex items-start justify-between gap-4 rounded-md bg-surface-2 px-3 py-2">
+									<dt class="text-muted-foreground">
+										{entry.label}
+										<span class="font-mono text-[0.68rem] text-subtle">({entry.key})</span>
+									</dt>
+									<dd class="text-right text-foreground">{entry.value}</dd>
+								</div>
+							{/each}
+						</dl>
+					{/if}
+				</div>
+
+				<div>
+					<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+						Content blocks
+					</h3>
+					<div class="mt-2">
+						{#if (templateView.contentBlocks?.length ?? 0) === 0}
+							<p class="text-muted-foreground">No content blocks stored.</p>
+						{:else}
+							<BlockList blocks={templateView.contentBlocks} {worldId} />
+						{/if}
+					</div>
+				</div>
+
+				<p class="text-xs text-muted-foreground">
+					Created {formatCardTimestamp(templateView.createdAt)} · Updated
+					{formatCardTimestamp(templateView.updatedAt)}
+				</p>
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+				onclick={closeTemplateView}
+			>
+				Close
+			</button>
+		{/snippet}
+	</Modal>
+
+	<Modal
+		id="archive-card-template"
+		open={archiveTemplateOpen}
+		title="Archive Card template"
+		description="Archive a template without changing existing Cards."
+		onclose={closeArchiveTemplateDialog}
+	>
+		{#if archiveTemplateTarget}
+			<div class="space-y-4 text-sm text-muted-foreground">
+				<p>
+					Archive <strong class="text-foreground">{archiveTemplateTarget.name}</strong> so it can no
+					longer be selected for new Card drafts. Existing Cards created from it keep their values
+					and content blocks.
+				</p>
+				<p>
+					The template and its stable ID are preserved, so an authorized manager can reactivate it
+					later from Archived Card templates when its Card type is active.
+				</p>
+				{#if archiveTemplateError}
+					<div
+						role="alert"
+						class="rounded-lg border border-danger/50 bg-danger/10 px-3 py-2.5 text-sm text-danger"
+					>
+						<p>{archiveTemplateError}</p>
+						{#if archiveTemplateConflict}
+							<div class="mt-3 flex flex-wrap items-center gap-2">
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+									disabled={archiveTemplateArchiving}
+									onclick={() => void reloadArchiveTemplateTarget()}
+								>
+									Reload latest
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10"
+									disabled={archiveTemplateArchiving}
+									onclick={closeArchiveTemplateDialog}
+								>
+									Keep template
+								</button>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+				disabled={archiveTemplateArchiving}
+				onclick={closeArchiveTemplateDialog}
+			>
+				Cancel
+			</button>
+			{#if !archiveTemplateConflict}
+				<button
+					type="button"
+					class="text-danger-foreground inline-flex min-h-9 items-center justify-center rounded-md bg-danger px-3.5 py-2 text-sm font-medium hover:bg-danger/90 disabled:opacity-60"
+					disabled={archiveTemplateArchiving}
+					onclick={() => void confirmArchiveTemplate()}
+				>
+					{archiveTemplateArchiving ? 'Archiving template…' : 'Archive template'}
 				</button>
 			{/if}
 		{/snippet}

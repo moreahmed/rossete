@@ -1,0 +1,147 @@
+Cards 
+
+the main types is Character , Ecology , Event , Faction , Item , Location , Lore , Species , + Create a new type 
+
+in every type there are more template chooses but you can Create your new template in every type 
+
+1- in Character templates:
+ 
+ Investigator
+ Cultist
+ Medium
+ Student
+ Professor
+ Scholar
+ Survivor
+ Hunter
+ Medic
+ Inventor
+ Aristocrat
+ Airship Captain
+ 
+2- in Ecology templates:
+
+ Flora
+ Fauna
+ Monster
+ Predator
+ Automaton
+
+3- in Event templates:
+
+ Meeting
+ Festival
+ Mission
+ Ritual
+ Haunting
+ Contact
+ Incident
+ Treaty
+ Quest
+ Battle
+ Revolt
+ Prophecy
+ Coronation
+ Lecture
+ Ceremony
+ Storm
+ Hunt
+ Discovery
+ Exhibition
+ Voyage
+ Invention
+
+4- in Faction templates:
+
+ Company
+ Agency
+ Corporation
+ Cult
+ Gang
+ Government
+ Order
+ Organization
+ Syndicate
+ Family
+ Coven
+ Guild
+ Empire
+ Noble House 
+ Tribe
+ Society
+ Department
+ Community
+ Group
+ House
+ 
+5- in Item templates:
+
+ Vehicle
+ Device
+ Weapon
+ Artifact
+ Document
+ Implant
+ Relic
+ Tech
+ Tome
+ Armor
+ Resource
+ Potion
+ Spell
+ Book
+ Manuscript
+ Tool
+ Supplies
+ Gadget
+
+6- in Location templates:
+
+ Planet
+ Station
+ Town
+ Landmark
+ Ship
+ City
+ Country
+ Outpost
+ Colony
+ Village
+ Forest
+ Kingdom
+ Hamlet
+ Castle
+ Dungeon
+ Continent
+ University
+ Library
+ Archive
+ Region 
+ Wilderness
+ Shelter
+ Camp
+ Factory
+ Airship
+ 
+7- in Lore templates:
+ 
+ Culture
+ Curse
+ Law
+ Legend
+ Technology
+ History
+ Occult
+ Magic System
+ Religion
+ Theory
+ Secret
+ Technique
+ Knowledge
+ Science
+
+8- in Species templates:
+
+no templates for it 
+ 
+

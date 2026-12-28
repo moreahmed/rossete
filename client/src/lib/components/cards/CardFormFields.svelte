@@ -1,6 +1,7 @@
 <script lang="ts">
-	import type { Card, CardType, ContentBlock } from '#lib/api/cards.ts';
+	import { listCards, type Card, type CardType, type ContentBlock } from '#lib/api/cards.ts';
 	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
+	import { cardErrorText } from '#lib/cards/errors.ts';
 	import {
 		normalizeCoverRotation,
 		type CardFormValues,
@@ -9,8 +10,10 @@
 	import { propertyKindLabel } from '#lib/cards/types.ts';
 	import BlockEditor from '#lib/components/cards/BlockEditor.svelte';
 	import BlockList from '#lib/components/cards/BlockList.svelte';
+	import CardReferencePicker from '#lib/components/cards/CardReferencePicker.svelte';
 
 	interface Props {
+		onTypeChange?: () => void;
 		values: CardFormValues;
 		errors: Record<string, string>;
 		cardTypes: CardType[];
@@ -66,6 +69,48 @@
 		)
 	);
 	let definitions = $derived(selectedType?.propertyDefinitions ?? []);
+	let needsCardReferences = $derived(
+		definitions.some((definition) => definition.kind === 'cardReference')
+	);
+
+	let referenceOptions = $state<Card[]>([]);
+	let referenceOptionsLoading = $state(false);
+	let referenceOptionsLoaded = $state(false);
+	let referenceOptionsError = $state<string | null>(null);
+	let referenceOptionsWorld = $state('');
+	let referenceOptionsSeq = 0;
+
+	async function loadReferenceOptions(id: string, force = false) {
+		if (!id || (referenceOptionsLoading && !force)) return;
+		const seq = ++referenceOptionsSeq;
+		referenceOptionsWorld = id;
+		referenceOptionsLoading = true;
+		referenceOptionsError = null;
+		if (!force) {
+			referenceOptions = [];
+			referenceOptionsLoaded = false;
+		}
+		try {
+			const result = await listCards(id, { limit: 100 });
+			if (seq !== referenceOptionsSeq) return;
+			referenceOptions = result.page.items.filter(
+				(card) => card.status === 'active' && card.worldId === id
+			);
+			referenceOptionsLoaded = true;
+		} catch (error) {
+			if (seq !== referenceOptionsSeq) return;
+			referenceOptionsError = cardErrorText(error);
+			referenceOptionsLoaded = true;
+		} finally {
+			if (seq === referenceOptionsSeq) referenceOptionsLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (!needsCardReferences || !worldId) return;
+		if (referenceOptionsWorld === worldId && referenceOptionsLoaded) return;
+		void loadReferenceOptions(worldId);
+	});
 
 	let blockEditorOpen = $state(false);
 	let blockEditorIndex = $state<number | null>(null);
@@ -618,6 +663,20 @@
 									<option value={option}>{option}</option>
 								{/each}
 							</select>
+						{:else if definition.kind === 'cardReference'}
+							<CardReferencePicker
+								id={fieldId}
+								{worldId}
+								value={propertyValue(definition.key)}
+								options={referenceOptions}
+								loading={referenceOptionsLoading}
+								loadError={referenceOptionsError}
+								onRetry={() => void loadReferenceOptions(worldId, true)}
+								onChange={(nextValue: string) => setPropertyValue(definition.key, nextValue)}
+								{disabled}
+								{hintId}
+								{errorId}
+							/>
 						{:else}
 							<input
 								id={fieldId}
@@ -625,17 +684,10 @@
 								step={definition.kind === 'number' ? 'any' : undefined}
 								class={[
 									'rs-control mt-1 w-full px-3 py-2 text-sm',
-									{
-										'font-mono':
-											definition.kind === 'cardReference' || definition.kind === 'dateTime'
-									}
+									{ 'font-mono': definition.kind === 'dateTime' }
 								]}
 								{disabled}
-								placeholder={definition.kind === 'dateTime'
-									? '2026-01-31T14:30:00Z'
-									: definition.kind === 'cardReference'
-										? '00000000-0000-4000-8000-000000000000'
-										: undefined}
+								placeholder={definition.kind === 'dateTime' ? '2026-01-31T14:30:00Z' : undefined}
 								value={propertyValue(definition.key)}
 								oninput={(event) => setPropertyValue(definition.key, event.currentTarget.value)}
 								aria-invalid={errors[errorKey] ? 'true' : undefined}

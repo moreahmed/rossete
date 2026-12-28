@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rossete/internal/features/cards/catalogseed"
 )
 
 // CardListFilter is the repository-level Card query.
@@ -29,6 +31,12 @@ type Repository interface {
 	GetCardType(ctx context.Context, worldID, typeID string) (CardType, error)
 	ListCardTypes(ctx context.Context, worldID string) ([]CardType, error)
 	UpdateCardType(ctx context.Context, cardType CardType, expectedVersion int, audit AuditEntry) error
+
+	CreateCardTemplate(ctx context.Context, template CardTemplate, audit AuditEntry) error
+	GetCardTemplate(ctx context.Context, worldID, templateID string) (CardTemplate, error)
+	ListCardTemplates(ctx context.Context, filter CardTemplateListFilter) ([]CardTemplate, error)
+	UpdateCardTemplate(ctx context.Context, template CardTemplate, expectedVersion int, audit AuditEntry) error
+	SeedStarterCatalog(ctx context.Context, worldID, actorID, correlationID string, occurredAt time.Time) error
 }
 
 type idempotencyEntry struct {
@@ -38,18 +46,20 @@ type idempotencyEntry struct {
 
 // MemoryRepository is a concurrency-safe in-memory repository used by tests.
 type MemoryRepository struct {
-	mu          sync.RWMutex
-	cards       map[string]Card
-	cardTypes   map[string]CardType
-	idempotency map[string]idempotencyEntry
-	audit       []AuditEntry
+	mu            sync.RWMutex
+	cards         map[string]Card
+	cardTypes     map[string]CardType
+	cardTemplates map[string]CardTemplate
+	idempotency   map[string]idempotencyEntry
+	audit         []AuditEntry
 }
 
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
-		cards:       make(map[string]Card),
-		cardTypes:   make(map[string]CardType),
-		idempotency: make(map[string]idempotencyEntry),
+		cards:         make(map[string]Card),
+		cardTypes:     make(map[string]CardType),
+		cardTemplates: make(map[string]CardTemplate),
+		idempotency:   make(map[string]idempotencyEntry),
 	}
 }
 
@@ -311,6 +321,226 @@ func (r *MemoryRepository) UpdateCardType(_ context.Context, cardType CardType, 
 	stored.WorldID = normalizeID(stored.WorldID)
 	r.cardTypes[id] = stored
 	r.audit = append(r.audit, cloneAudit(audit))
+	return nil
+}
+
+// SeedCardTemplate inserts a template without producing audit entries or events.
+func (r *MemoryRepository) SeedCardTemplate(template CardTemplate) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored := cloneCardTemplate(template)
+	stored.ID = normalizeID(stored.ID)
+	stored.WorldID = normalizeID(stored.WorldID)
+	stored.TypeID = normalizeID(stored.TypeID)
+	if stored.SubtypeID != nil {
+		value := normalizeID(*stored.SubtypeID)
+		stored.SubtypeID = &value
+	}
+	if stored.Version == 0 {
+		stored.Version = 1
+	}
+	r.cardTemplates[stored.ID] = stored
+}
+
+func templateActiveNameExistsLocked(
+	existing map[string]CardTemplate, worldID, typeID, name, exceptID string,
+) bool {
+	for id, candidate := range existing {
+		if id == exceptID {
+			continue
+		}
+		if normalizeID(candidate.WorldID) != worldID || normalizeID(candidate.TypeID) != typeID {
+			continue
+		}
+		if candidate.Status != CardTemplateStatusActive {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(candidate.Name), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *MemoryRepository) CreateCardTemplate(_ context.Context, template CardTemplate, audit AuditEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := normalizeID(template.ID)
+	if _, exists := r.cardTemplates[id]; exists {
+		return ErrCardTemplateNameExists
+	}
+	worldID := normalizeID(template.WorldID)
+	typeID := normalizeID(template.TypeID)
+	if templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, template.Name, id) {
+		return ErrCardTemplateNameExists
+	}
+	stored := cloneCardTemplate(template)
+	stored.ID = id
+	stored.WorldID = worldID
+	stored.TypeID = typeID
+	if stored.SubtypeID != nil {
+		value := normalizeID(*stored.SubtypeID)
+		stored.SubtypeID = &value
+	}
+	r.cardTemplates[id] = stored
+	r.audit = append(r.audit, cloneAudit(audit))
+	return nil
+}
+
+func (r *MemoryRepository) GetCardTemplate(_ context.Context, worldID, templateID string) (CardTemplate, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	template, ok := r.cardTemplates[normalizeID(templateID)]
+	if !ok || normalizeID(template.WorldID) != normalizeID(worldID) {
+		return CardTemplate{}, ErrCardTemplateNotFound
+	}
+	return cloneCardTemplate(template), nil
+}
+
+func (r *MemoryRepository) ListCardTemplates(_ context.Context, filter CardTemplateListFilter) ([]CardTemplate, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	worldID := normalizeID(filter.WorldID)
+	typeID := normalizeID(filter.TypeID)
+	result := make([]CardTemplate, 0)
+	for _, template := range r.cardTemplates {
+		if normalizeID(template.WorldID) != worldID {
+			continue
+		}
+		if !filter.IncludeArchived && template.Status != CardTemplateStatusActive {
+			continue
+		}
+		if typeID != "" && normalizeID(template.TypeID) != typeID {
+			continue
+		}
+		result = append(result, cloneCardTemplate(template))
+	}
+	sort.Slice(result, func(i, j int) bool {
+		left := strings.ToLower(result[i].Name)
+		right := strings.ToLower(result[j].Name)
+		if left != right {
+			return left < right
+		}
+		return result[i].ID < result[j].ID
+	})
+	return result, nil
+}
+
+func (r *MemoryRepository) UpdateCardTemplate(_ context.Context, template CardTemplate, expectedVersion int, audit AuditEntry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := normalizeID(template.ID)
+	current, ok := r.cardTemplates[id]
+	if !ok || normalizeID(current.WorldID) != normalizeID(template.WorldID) {
+		return ErrCardTemplateNotFound
+	}
+	if current.Version != expectedVersion {
+		return ErrCardTemplateVersionConflict
+	}
+	worldID := normalizeID(template.WorldID)
+	typeID := normalizeID(template.TypeID)
+	if template.Status == CardTemplateStatusActive &&
+		templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, template.Name, id) {
+		return ErrCardTemplateNameExists
+	}
+	stored := cloneCardTemplate(template)
+	stored.ID = id
+	stored.WorldID = worldID
+	stored.TypeID = typeID
+	if stored.SubtypeID != nil {
+		value := normalizeID(*stored.SubtypeID)
+		stored.SubtypeID = &value
+	}
+	r.cardTemplates[id] = stored
+	r.audit = append(r.audit, cloneAudit(audit))
+	return nil
+}
+
+func templateHasSubtype(cardType CardType, subtypeID string) bool {
+	for _, subtype := range cardType.Subtypes {
+		if normalizeID(subtype.ID) == normalizeID(subtypeID) {
+			return true
+		}
+	}
+	return false
+}
+
+// SeedStarterCatalog idempotently adds missing starter catalog rows to an
+// existing World without overwriting edited seed copies or duplicating audits.
+func (r *MemoryRepository) SeedStarterCatalog(
+	_ context.Context,
+	worldID, actorID, correlationID string,
+	occurredAt time.Time,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	worldID = normalizeID(worldID)
+	actorID = normalizeID(actorID)
+	catalog := catalogseed.Build(worldID)
+	for _, seedType := range catalog.Types {
+		typeID := normalizeID(seedType.ID)
+		if _, exists := r.cardTypes[typeID]; !exists {
+			nameTaken := false
+			for _, existing := range r.cardTypes {
+				if normalizeID(existing.WorldID) == worldID &&
+					existing.Status == CardTypeStatusActive &&
+					strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(seedType.Name)) {
+					nameTaken = true
+					break
+				}
+			}
+			if !nameTaken {
+				subtypes := make([]CardSubtype, len(seedType.Subtypes))
+				for index, subtype := range seedType.Subtypes {
+					subtypes[index] = CardSubtype{
+						ID: normalizeID(subtype.ID), Name: subtype.Name, Status: CardSubtypeStatusActive,
+					}
+				}
+				r.cardTypes[typeID] = CardType{
+					ID: typeID, WorldID: worldID, Name: seedType.Name, Subtypes: subtypes,
+					PropertyDefinitions: []CardPropertyDefinition{}, Status: CardTypeStatusActive, Version: 1,
+				}
+				r.audit = append(r.audit, AuditEntry{
+					ID: catalogseed.AuditID(worldID, "card-type", seedType.Name), ActorID: actorID,
+					WorldID: worldID, ResourceType: "card_type", ResourceID: typeID,
+					Action: EventCardTypeCreated, ChangedFields: []string{"name", "subtypes", "propertyDefinitions"},
+					CorrelationID: correlationID, OccurredAt: occurredAt,
+				})
+			}
+		}
+		currentType, typeExists := r.cardTypes[typeID]
+		if !typeExists || normalizeID(currentType.WorldID) != worldID ||
+			currentType.Status != CardTypeStatusActive ||
+			!strings.EqualFold(strings.TrimSpace(currentType.Name), strings.TrimSpace(seedType.Name)) {
+			continue
+		}
+		for _, seedTemplate := range seedType.Templates {
+			templateID := normalizeID(seedTemplate.ID)
+			if _, exists := r.cardTemplates[templateID]; exists {
+				continue
+			}
+			if templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, seedTemplate.Name, templateID) {
+				continue
+			}
+			var subtypeID *string
+			if seedTemplate.SubtypeID != nil && templateHasSubtype(currentType, *seedTemplate.SubtypeID) {
+				value := normalizeID(*seedTemplate.SubtypeID)
+				subtypeID = &value
+			}
+			r.cardTemplates[templateID] = CardTemplate{
+				ID: templateID, WorldID: worldID, Name: seedTemplate.Name, TypeID: typeID,
+				SubtypeID: subtypeID, PropertyValues: map[string]any{}, ContentBlocks: []ContentBlock{},
+				Status: CardTemplateStatusActive, CreatedAt: occurredAt, UpdatedAt: occurredAt, Version: 1,
+			}
+			r.audit = append(r.audit, AuditEntry{
+				ID:      catalogseed.AuditID(worldID, "card-template", seedType.Name+":"+seedTemplate.Name),
+				ActorID: actorID, WorldID: worldID, ResourceType: "card_template", ResourceID: templateID,
+				Action:        EventCardTemplateCreated,
+				ChangedFields: []string{"name", "typeId", "subtypeId", "propertyValues", "contentBlocks"},
+				CorrelationID: correlationID, OccurredAt: occurredAt,
+			})
+		}
+	}
 	return nil
 }
 

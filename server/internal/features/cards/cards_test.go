@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1304,5 +1305,345 @@ func TestHTTPCardTypeChangeRevalidatesProperties(t *testing.T) {
 		fmt.Sprintf(`{"subtypeId":%q}`, firstType.Subtypes[0].ID), map[string]string{"If-Match": `"2"`})
 	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "subtypeId") {
 		t.Fatalf("mismatched subtype update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHTTPCardReferenceVisibilityAuthorization(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	docs := &stubDocumentAccess{
+		read:  map[string]bool{cardHiddenDocID: false, cardWritableDocID: true},
+		write: map[string]bool{cardHiddenDocID: false, cardWritableDocID: true},
+	}
+	f.service.SetDocumentAccess(docs)
+
+	hiddenParent := cardHiddenDocID
+	hiddenTargetID := "41000000-0000-4000-8000-000000000001"
+	f.repo.SeedCard(Card{
+		ID: hiddenTargetID, WorldID: cardWorldID, ParentDocumentID: &hiddenParent,
+		Name: "Hidden Target", Aliases: []string{}, TypeID: cardType.ID,
+		Properties: map[string]any{"title": "Hidden"}, ContentBlocks: []ContentBlock{},
+		Status: CardStatusActive, CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
+		CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
+	})
+	visibleTarget := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Visible Target","typeId":%q,"parentDocumentId":%q,"properties":{"title":"Visible"}}`,
+		cardType.ID, cardWritableDocID,
+	), nil)
+
+	// A hidden target cannot be selected through a property or content block.
+	rec := f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor",
+		fmt.Sprintf(`{"name":"Hidden Property Ref","typeId":%q,"properties":{"title":"T","mentor":{"cardId":%q}}}`,
+			cardType.ID, hiddenTargetID), nil)
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.mentor") {
+		t.Fatalf("hidden property reference status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor",
+		fmt.Sprintf(`{"name":"Hidden Block Ref","typeId":%q,"properties":{"title":"T"},"contentBlocks":[{"id":%q,"type":"cardReference","data":{"cardId":%q}}]}`,
+			cardType.ID, cardBlockID1, hiddenTargetID), nil)
+	if rec.Code != http.StatusUnprocessableEntity ||
+		!hasCardFieldError(decodeCardError(t, rec), "contentBlocks[0].data.cardId") {
+		t.Fatalf("hidden block reference status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	card := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Visible Reference","typeId":%q,"properties":{"title":"T","mentor":{"cardId":%q}}}`,
+		cardType.ID, visibleTarget.ID,
+	), nil)
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		fmt.Sprintf(`{"properties":{"title":"T","mentor":{"cardId":%q}}}`, hiddenTargetID),
+		map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.mentor") {
+		t.Fatalf("hidden reference update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Unchanged references are not re-resolved, so unrelated property edits remain
+	// possible even while document authorization is unavailable.
+	docs.failed = true
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		fmt.Sprintf(`{"properties":{"title":"Unchanged Ref","mentor":{"cardId":%q}}}`, visibleTarget.ID),
+		map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("unchanged reference update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// New or changed references fail closed when visibility authorization is unavailable.
+	rec = f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor",
+		fmt.Sprintf(`{"name":"Outage Ref","typeId":%q,"properties":{"title":"T","mentor":{"cardId":%q}}}`,
+			cardType.ID, visibleTarget.ID), nil)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("reference authorization outage status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		fmt.Sprintf(`{"properties":{"title":"Outage Ref","mentor":{"cardId":%q}}}`, hiddenTargetID),
+		map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+		t.Fatalf("reference authorization outage update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHTTPCardPropertyHistoricalAndReplacementSemantics(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	legacyID := "42000000-0000-4000-8000-000000000001"
+	f.repo.SeedCard(Card{
+		ID: legacyID, WorldID: cardWorldID, Name: "Legacy", Aliases: []string{},
+		TypeID: cardType.ID, Properties: map[string]any{
+			"title": "Legacy Title", "legacyFlag": true, "legacyText": "keep",
+		},
+		ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
+		CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
+		CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
+	})
+
+	rec := f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "viewer", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy card get status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := decodeCard(t, rec).Properties; got["legacyFlag"] != true || got["legacyText"] != "keep" {
+		t.Fatalf("legacy properties not returned: %+v", got)
+	}
+
+	// Unrelated edits leave historical property values untouched.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"name":"Legacy Renamed"}`, map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("legacy unrelated edit status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	renamed := decodeCard(t, rec)
+	if renamed.Properties["title"] != "Legacy Title" || renamed.Properties["legacyFlag"] != true ||
+		renamed.Properties["legacyText"] != "keep" {
+		t.Fatalf("unrelated edit rewrote legacy properties: %+v", renamed.Properties)
+	}
+	audits := f.repo.AuditEntries()
+	last := audits[len(audits)-1]
+	if len(last.ChangedFields) != 1 || last.ChangedFields[0] != "name" {
+		t.Fatalf("unrelated edit changed fields = %+v", last.ChangedFields)
+	}
+
+	// Unchanged historical keys may pass through an explicit replacement map.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"properties":{"title":"Updated Title","legacyFlag":true,"legacyText":"keep"}}`,
+		map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"3"` {
+		t.Fatalf("historical retained properties update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updated := decodeCard(t, rec)
+	if len(updated.Properties) != 3 || updated.Properties["title"] != "Updated Title" ||
+		updated.Properties["legacyFlag"] != true || updated.Properties["legacyText"] != "keep" {
+		t.Fatalf("unexpected retained properties: %+v", updated.Properties)
+	}
+
+	// Historical keys cannot be added or modified as new input.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"properties":{"title":"Updated Title","legacyFlag":false,"legacyText":"keep"}}`,
+		map[string]string{"If-Match": `"3"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.legacyFlag") {
+		t.Fatalf("modified historical property update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"properties":{"title":"Updated Title","injected":"new"}}`,
+		map[string]string{"If-Match": `"3"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.injected") {
+		t.Fatalf("new unknown property update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"properties":{"legacyFlag":true,"legacyText":"keep"}}`,
+		map[string]string{"If-Match": `"3"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.title") {
+		t.Fatalf("missing required property update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "editor",
+		`{"properties":{"title":null}}`, map[string]string{"If-Match": `"3"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.title") {
+		t.Fatalf("null property update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+legacyID, "viewer", "", nil)
+	if got := decodeCard(t, rec); got.Version != 3 {
+		t.Fatalf("rejected property updates mutated card: %+v", got)
+	}
+}
+
+func TestHTTPCardPropertyReplacementAndConcurrency(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	target := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Target","typeId":%q,"properties":{"title":"Target"}}`, cardType.ID,
+	), nil)
+	card := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Card","typeId":%q,"properties":{"title":"T","power":7,"born":"2026-01-02T03:04:05Z","alive":true,"tier":"S","mentor":{"cardId":%q}}}`,
+		cardType.ID, target.ID,
+	), nil)
+
+	// Supplying properties replaces the complete map and removes omitted optionals.
+	rec := f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		`{"properties":{"title":"Only Title"}}`, map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("replacement update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	replaced := decodeCard(t, rec)
+	if len(replaced.Properties) != 1 || replaced.Properties["title"] != "Only Title" {
+		t.Fatalf("replacement properties = %+v", replaced.Properties)
+	}
+	auditCount := len(f.repo.AuditEntries())
+	last := f.repo.AuditEntries()[auditCount-1]
+	if len(last.ChangedFields) != 1 || last.ChangedFields[0] != "properties" {
+		t.Fatalf("replacement audit changed fields = %+v", last.ChangedFields)
+	}
+
+	// An equivalent repeated update is a no-op with no version or audit increment.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		`{"properties":{"title":"Only Title"}}`, map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` ||
+		len(f.repo.AuditEntries()) != auditCount {
+		t.Fatalf("idempotent property update status = %d audits=%d body=%s", rec.Code, len(f.repo.AuditEntries()), rec.Body.String())
+	}
+
+	// Stale property writes reject without partial mutation or audit records.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		`{"properties":{"title":"Stale"}}`, map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusPreconditionFailed || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("stale property update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "viewer", "", nil)
+	if got := decodeCard(t, rec); got.Version != 2 || got.Properties["title"] != "Only Title" ||
+		len(f.repo.AuditEntries()) != auditCount {
+		t.Fatalf("stale property update mutated card: %+v", got)
+	}
+
+	// Omitting properties keeps values unchanged and only records the edited field.
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		`{"name":"Renamed"}`, map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"3"` {
+		t.Fatalf("omitted properties update status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	last = f.repo.AuditEntries()[len(f.repo.AuditEntries())-1]
+	if len(last.ChangedFields) != 1 || last.ChangedFields[0] != "name" {
+		t.Fatalf("omitted properties audit changed fields = %+v", last.ChangedFields)
+	}
+
+	// Null values, null maps, and invalid numbers are field-specific 422 errors.
+	for _, tc := range []struct {
+		body  string
+		field string
+	}{
+		{`{"properties":null}`, "properties"},
+		{`{"properties":{"title":"T","power":1e400}}`, "properties.power"},
+		{`{"properties":{"title":null}}`, "properties.title"},
+		{`{"properties":{"title":"T","power":"7"}}`, "properties.power"},
+	} {
+		rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+			tc.body, map[string]string{"If-Match": `"3"`})
+		if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), tc.field) {
+			t.Fatalf("invalid property %s status = %d body=%s", tc.body, rec.Code, rec.Body.String())
+		}
+	}
+	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "viewer", "", nil)
+	if got := decodeCard(t, rec); got.Version != 3 || got.Properties["title"] != "Only Title" {
+		t.Fatalf("invalid property updates mutated card: %+v", got)
+	}
+}
+
+func TestHTTPCardSubtypeChangeValidatesProperties(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.createType("admin", `{
+		"name":"Subtyped",
+		"subtypes":[{"name":"First"},{"name":"Second"}],
+		"propertyDefinitions":[{"key":"title","label":"Title","kind":"text","required":true}]
+	}`)
+	card := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Subtype Card","typeId":%q,"subtypeId":%q,"properties":{"title":"T"}}`,
+		cardType.ID, cardType.Subtypes[0].ID,
+	), nil)
+	rec := f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+card.ID, "editor",
+		fmt.Sprintf(`{"subtypeId":%q}`, cardType.Subtypes[1].ID), map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("subtype change status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	changed := decodeCard(t, rec)
+	if changed.SubtypeID == nil || *changed.SubtypeID != cardType.Subtypes[1].ID ||
+		changed.Properties["title"] != "T" {
+		t.Fatalf("unexpected subtype-changed card: %+v", changed)
+	}
+
+	// A subtype change revalidates the resulting property map.
+	invalidID := "43000000-0000-4000-8000-000000000001"
+	f.repo.SeedCard(Card{
+		ID: invalidID, WorldID: cardWorldID, Name: "Invalid Subtype Card", Aliases: []string{},
+		TypeID: cardType.ID, SubtypeID: &cardType.Subtypes[0].ID,
+		Properties: map[string]any{}, ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
+		CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
+		CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
+	})
+	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+cardWorldID+"/cards/"+invalidID, "editor",
+		fmt.Sprintf(`{"subtypeId":%q}`, cardType.Subtypes[1].ID), map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties.title") {
+		t.Fatalf("invalid subtype property revalidation status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHTTPCardPropertyReferenceShapeAndLimits(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	target := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Target","typeId":%q,"properties":{"title":"Target"}}`, cardType.ID,
+	), nil)
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"reference extra key", fmt.Sprintf(
+			`{"name":"X","typeId":%q,"properties":{"title":"T","mentor":{"cardId":%q,"extra":true}}}`,
+			cardType.ID, target.ID)},
+		{"reference missing cardId", fmt.Sprintf(
+			`{"name":"X","typeId":%q,"properties":{"title":"T","mentor":{}}}`, cardType.ID)},
+		{"reference bad UUID", fmt.Sprintf(
+			`{"name":"X","typeId":%q,"properties":{"title":"T","mentor":{"cardId":"not-a-uuid"}}}`, cardType.ID)},
+		{"option exact case", fmt.Sprintf(
+			`{"name":"X","typeId":%q,"properties":{"title":"T","tier":"s"}}`, cardType.ID)},
+		{"null known property", fmt.Sprintf(
+			`{"name":"X","typeId":%q,"properties":{"title":null,"power":7}}`, cardType.ID)},
+	} {
+		rec := f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor", tc.body, nil)
+		field := "properties.mentor"
+		if strings.HasPrefix(tc.name, "option") {
+			field = "properties.tier"
+		} else if strings.HasPrefix(tc.name, "null") {
+			field = "properties.title"
+		}
+		if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), field) {
+			t.Fatalf("%s status = %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// The 200-property limit reports a collection-level field error.
+	service := NewService(NewMemoryRepository(), worlds.NewMemoryRepository())
+	values := make(map[string]any, maxProperties+1)
+	for index := 0; index <= maxProperties; index++ {
+		values[fmt.Sprintf("p%03d", index)] = "x"
+	}
+	_, fields, svcErr := service.validateProperties(
+		context.Background(),
+		accounts.Principal{AccountID: cardEditorID, Status: accounts.StatusActive},
+		cardWorldID, nil, values, nil, nil,
+	)
+	if svcErr != nil || len(fields) == 0 || fields[0].Field != "properties" {
+		t.Fatalf("max property validation errors = %+v svcErr=%v", fields, svcErr)
+	}
+
+	// Programmatic non-finite numbers are rejected by the finite-number guard.
+	for _, nonFinite := range []any{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		_, fields, svcErr = service.validateProperties(
+			context.Background(),
+			accounts.Principal{AccountID: cardEditorID, Status: accounts.StatusActive},
+			cardWorldID,
+			[]CardPropertyDefinition{{Key: "n", Label: "N", Kind: PropertyKindNumber}},
+			map[string]any{"n": nonFinite}, nil, nil,
+		)
+		if svcErr != nil || len(fields) != 1 || fields[0].Field != "properties.n" ||
+			!strings.Contains(fields[0].Message, "finite") {
+			t.Fatalf("non-finite number validation errors = %+v svcErr=%v", fields, svcErr)
+		}
 	}
 }
