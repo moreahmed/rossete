@@ -130,6 +130,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '412': { $ref: '#/components/responses/PreconditionFailed' }
         '422': { $ref: '#/components/responses/Unprocessable' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
@@ -495,7 +496,7 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Optional. Omit or set null to create an untyped Card.
+          description: Null for an untyped Card; non-null for a typed Card.
         subtypeId:
           type: [string, 'null']
           format: uuid
@@ -535,7 +536,7 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Null converts a Card to untyped only with subtypeId null and explicit property clearing.
+          description: Optional. Omit or set null to create an untyped Card.
         subtypeId: { type: [string, 'null'], format: uuid }
         coverImage:
           oneOf:
@@ -545,6 +546,7 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/CardPropertyValue'
+          description: Must be empty or omitted when typeId is null.
         contentBlocks:
           type: array
           items:
@@ -561,7 +563,10 @@ components:
           type: array
           maxItems: 50
           items: { type: string, minLength: 1, maxLength: 200 }
-        typeId: { type: string, format: uuid }
+        typeId:
+          type: [string, 'null']
+          format: uuid
+          description: Null converts a Card to untyped only when subtypeId is null and typed properties are explicitly cleared.
         subtypeId: { type: [string, 'null'], format: uuid }
         coverImage:
           oneOf:
@@ -571,6 +576,7 @@ components:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/CardPropertyValue'
+          description: When converting to untyped, explicitly send {} to clear typed values; never implicitly discarded.
     CardPage:
       type: object
       additionalProperties: false
@@ -624,6 +630,11 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
     Conflict:
       description: Duplicate active name, property-schema incompatibility, or invalid lifecycle change
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Invalid type/subtype transition or typed-to-untyped conversion without explicit property clearing.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
