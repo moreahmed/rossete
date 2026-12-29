@@ -46,6 +46,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/card-templates/{templateId}", h.withAuthenticated(h.updateCardTemplate))
 	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/card-templates/{templateId}", h.withAuthenticated(h.archiveCardTemplate))
 	mux.HandleFunc("POST /api/v1/worlds/{worldId}/card-templates/{templateId}/apply", h.withAuthenticated(h.applyCardTemplate))
+	mux.HandleFunc("GET /api/v1/system/card-templates", h.withAuthenticated(h.listSystemCardTemplates))
+	mux.HandleFunc("POST /api/v1/system/card-templates/{templateId}/apply", h.withAuthenticated(h.applySystemCardTemplate))
 }
 
 type actorHandler func(w http.ResponseWriter, r *http.Request, actor accounts.Principal)
@@ -193,7 +195,7 @@ func (h *Handler) createCard(w http.ResponseWriter, r *http.Request, actor accou
 		}
 	}
 	if raw, exists := object["typeId"]; exists {
-		if value, ok := parseStringField(raw, "typeId", &fieldErrors); ok {
+		if value, ok := parseNullableStringField(raw, "typeId", &fieldErrors); ok {
 			req.TypeID = value
 		}
 	}
@@ -275,8 +277,9 @@ func (h *Handler) updateCard(w http.ResponseWriter, r *http.Request, actor accou
 		}
 	}
 	if raw, exists := object["typeId"]; exists {
-		if value, ok := parseStringField(raw, "typeId", &fieldErrors); ok {
-			req.TypeID = &value
+		req.TypeIDSet = true
+		if value, ok := parseNullableStringField(raw, "typeId", &fieldErrors); ok {
+			req.TypeID = value
 		}
 	}
 	if raw, exists := object["subtypeId"]; exists {
@@ -495,7 +498,7 @@ func (h *Handler) createCardTemplate(w http.ResponseWriter, r *http.Request, act
 	if !ok {
 		return
 	}
-	if !h.rejectUnknownKeys(w, r, object, "name", "typeId", "subtypeId", "propertyValues", "contentBlocks") {
+	if !h.rejectUnknownKeys(w, r, object, "name", "typeId", "subtypeId", "sourceSystemTemplateId", "propertyValues", "contentBlocks") {
 		return
 	}
 	req := CreateCardTemplateRequest{
@@ -509,21 +512,30 @@ func (h *Handler) createCardTemplate(w http.ResponseWriter, r *http.Request, act
 		}
 	}
 	if raw, exists := object["typeId"]; exists {
-		if value, ok := parseStringField(raw, "typeId", &fieldErrors); ok {
+		req.TypeIDSet = true
+		if value, ok := parseNullableStringField(raw, "typeId", &fieldErrors); ok {
 			req.TypeID = value
 		}
 	}
 	if raw, exists := object["subtypeId"]; exists {
+		req.SubtypeIDSet = true
 		if value, ok := parseNullableStringField(raw, "subtypeId", &fieldErrors); ok {
 			req.SubtypeID = value
 		}
 	}
+	if raw, exists := object["sourceSystemTemplateId"]; exists {
+		if value, ok := parseStringField(raw, "sourceSystemTemplateId", &fieldErrors); ok {
+			req.SourceSystemTemplateID = &value
+		}
+	}
 	if raw, exists := object["propertyValues"]; exists {
+		req.PropertyValuesSet = true
 		if value, ok := parsePropertiesObjectField(raw, "propertyValues", "Property values", &fieldErrors); ok {
 			req.PropertyValues = value
 		}
 	}
 	if raw, exists := object["contentBlocks"]; exists {
+		req.ContentBlocksSet = true
 		if value, ok := parseContentBlocksField(raw, &fieldErrors); ok {
 			req.ContentBlocks = value
 		}
@@ -631,6 +643,51 @@ func (h *Handler) applyCardTemplate(w http.ResponseWriter, r *http.Request, acto
 		return
 	}
 	h.setCapabilityHeaders(w, r, actor)
+	w.Header().Set("ETag", etag(result.TemplateVersion))
+	httpx.WriteJSON(w, http.StatusOK, result)
+}
+
+type systemCardTemplateListResponse struct {
+	Items []SystemCardTemplate `json:"items"`
+}
+
+func (h *Handler) listSystemCardTemplates(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	values := r.URL.Query()
+	typeKey := ""
+	if values.Has("typeKey") {
+		typeKey = strings.TrimSpace(values.Get("typeKey"))
+		if len(typeKey) < 1 || len(typeKey) > 120 {
+			writeServiceError(w, r, h.logger, validationError(http.StatusBadRequest, []FieldError{{
+				Field:   "typeKey",
+				Message: "Type key must be between 1 and 120 characters.",
+			}}))
+			return
+		}
+	}
+	items, svcErr := h.service.ListSystemCardTemplates(r.Context(), actor, typeKey)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
+	if items == nil {
+		items = []SystemCardTemplate{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, systemCardTemplateListResponse{Items: items})
+}
+
+func (h *Handler) applySystemCardTemplate(w http.ResponseWriter, r *http.Request, actor accounts.Principal) {
+	worldID := strings.TrimSpace(r.URL.Query().Get("worldId"))
+	if worldID == "" {
+		writeServiceError(w, r, h.logger, badRequest("invalid_world_id", "World ID query parameter is required."))
+		return
+	}
+	result, svcErr := h.service.ApplySystemCardTemplate(
+		r.Context(), actor, worldID, r.PathValue("templateId"),
+	)
+	if svcErr != nil {
+		writeServiceError(w, r, h.logger, svcErr)
+		return
+	}
 	w.Header().Set("ETag", etag(result.TemplateVersion))
 	httpx.WriteJSON(w, http.StatusOK, result)
 }

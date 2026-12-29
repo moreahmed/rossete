@@ -345,7 +345,7 @@ func TestHTTPCardTypeValidationAndLifecycle(t *testing.T) {
 		t.Fatalf("unrelated edit on archived-type card status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	editedCard := decodeCard(t, rec)
-	if editedCard.TypeID != cardType.ID || editedCard.SubtypeID == nil || *editedCard.SubtypeID != human.ID {
+	if editedCard.TypeID == nil || *editedCard.TypeID != cardType.ID || editedCard.SubtypeID == nil || *editedCard.SubtypeID != human.ID {
 		t.Fatalf("unrelated edit changed archived assignment: %+v", editedCard)
 	}
 	// Retaining the same archived type/subtype explicitly is also allowed.

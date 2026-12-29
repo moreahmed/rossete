@@ -67,6 +67,21 @@ func idempotencyStorageKey(worldID, actorID, key string) string {
 	return normalizeID(worldID) + "|" + normalizeID(actorID) + "|" + normalizeID(key)
 }
 
+func normalizeOptionalID(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	normalized := normalizeID(*value)
+	return &normalized
+}
+
+func optionalIDsEqual(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return normalizeID(*left) == normalizeID(*right)
+}
+
 // SeedCardType inserts a Card type without producing audit entries or events.
 func (r *MemoryRepository) SeedCardType(cardType CardType) {
 	r.mu.Lock()
@@ -90,7 +105,7 @@ func (r *MemoryRepository) SeedCard(card Card) {
 	stored := cloneCard(card)
 	stored.ID = normalizeID(stored.ID)
 	stored.WorldID = normalizeID(stored.WorldID)
-	stored.TypeID = normalizeID(stored.TypeID)
+	stored.TypeID = normalizeOptionalID(stored.TypeID)
 	if stored.ParentDocumentID != nil {
 		value := normalizeID(*stored.ParentDocumentID)
 		stored.ParentDocumentID = &value
@@ -131,7 +146,7 @@ func (r *MemoryRepository) CreateCard(_ context.Context, card Card, idempotency 
 	stored := cloneCard(card)
 	stored.ID = id
 	stored.WorldID = normalizeID(stored.WorldID)
-	stored.TypeID = normalizeID(stored.TypeID)
+	stored.TypeID = normalizeOptionalID(stored.TypeID)
 	r.cards[id] = stored
 	if idempotency != nil {
 		key := idempotencyStorageKey(idempotency.WorldID, idempotency.ActorID, idempotency.Key)
@@ -164,7 +179,7 @@ func (r *MemoryRepository) ListCards(_ context.Context, filter CardListFilter) (
 		if normalizeID(card.WorldID) != worldID || card.Status != CardStatusActive {
 			continue
 		}
-		if typeID != "" && normalizeID(card.TypeID) != typeID {
+		if typeID != "" && (card.TypeID == nil || normalizeID(*card.TypeID) != typeID) {
 			continue
 		}
 		if parentDocumentID != "" {
@@ -205,7 +220,7 @@ func (r *MemoryRepository) ListCardsByType(_ context.Context, worldID, typeID st
 	cardType := normalizeID(typeID)
 	result := make([]Card, 0)
 	for _, card := range r.cards {
-		if normalizeID(card.WorldID) != world || normalizeID(card.TypeID) != cardType || card.Status != CardStatusActive {
+		if normalizeID(card.WorldID) != world || card.TypeID == nil || normalizeID(*card.TypeID) != cardType || card.Status != CardStatusActive {
 			continue
 		}
 		result = append(result, cloneCard(card))
@@ -233,7 +248,7 @@ func (r *MemoryRepository) UpdateCard(_ context.Context, card Card, expectedVers
 	stored := cloneCard(card)
 	stored.ID = id
 	stored.WorldID = normalizeID(stored.WorldID)
-	stored.TypeID = normalizeID(stored.TypeID)
+	stored.TypeID = normalizeOptionalID(stored.TypeID)
 	r.cards[id] = stored
 	r.audit = append(r.audit, cloneAudit(audit))
 	return nil
@@ -331,7 +346,11 @@ func (r *MemoryRepository) SeedCardTemplate(template CardTemplate) {
 	stored := cloneCardTemplate(template)
 	stored.ID = normalizeID(stored.ID)
 	stored.WorldID = normalizeID(stored.WorldID)
-	stored.TypeID = normalizeID(stored.TypeID)
+	stored.TypeID = normalizeOptionalID(stored.TypeID)
+	if stored.SourceSystemTemplateID != nil {
+		value := normalizeID(*stored.SourceSystemTemplateID)
+		stored.SourceSystemTemplateID = &value
+	}
 	if stored.SubtypeID != nil {
 		value := normalizeID(*stored.SubtypeID)
 		stored.SubtypeID = &value
@@ -343,13 +362,14 @@ func (r *MemoryRepository) SeedCardTemplate(template CardTemplate) {
 }
 
 func templateActiveNameExistsLocked(
-	existing map[string]CardTemplate, worldID, typeID, name, exceptID string,
+	existing map[string]CardTemplate, worldID string, typeID *string, name, exceptID string,
 ) bool {
+	normalizedTypeID := normalizeOptionalID(typeID)
 	for id, candidate := range existing {
 		if id == exceptID {
 			continue
 		}
-		if normalizeID(candidate.WorldID) != worldID || normalizeID(candidate.TypeID) != typeID {
+		if normalizeID(candidate.WorldID) != worldID || !optionalIDsEqual(candidate.TypeID, normalizedTypeID) {
 			continue
 		}
 		if candidate.Status != CardTemplateStatusActive {
@@ -370,7 +390,7 @@ func (r *MemoryRepository) CreateCardTemplate(_ context.Context, template CardTe
 		return ErrCardTemplateNameExists
 	}
 	worldID := normalizeID(template.WorldID)
-	typeID := normalizeID(template.TypeID)
+	typeID := normalizeOptionalID(template.TypeID)
 	if templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, template.Name, id) {
 		return ErrCardTemplateNameExists
 	}
@@ -378,6 +398,10 @@ func (r *MemoryRepository) CreateCardTemplate(_ context.Context, template CardTe
 	stored.ID = id
 	stored.WorldID = worldID
 	stored.TypeID = typeID
+	if stored.SourceSystemTemplateID != nil {
+		value := normalizeID(*stored.SourceSystemTemplateID)
+		stored.SourceSystemTemplateID = &value
+	}
 	if stored.SubtypeID != nil {
 		value := normalizeID(*stored.SubtypeID)
 		stored.SubtypeID = &value
@@ -410,7 +434,7 @@ func (r *MemoryRepository) ListCardTemplates(_ context.Context, filter CardTempl
 		if !filter.IncludeArchived && template.Status != CardTemplateStatusActive {
 			continue
 		}
-		if typeID != "" && normalizeID(template.TypeID) != typeID {
+		if typeID != "" && (template.TypeID == nil || normalizeID(*template.TypeID) != typeID) {
 			continue
 		}
 		result = append(result, cloneCardTemplate(template))
@@ -438,7 +462,7 @@ func (r *MemoryRepository) UpdateCardTemplate(_ context.Context, template CardTe
 		return ErrCardTemplateVersionConflict
 	}
 	worldID := normalizeID(template.WorldID)
-	typeID := normalizeID(template.TypeID)
+	typeID := normalizeOptionalID(template.TypeID)
 	if template.Status == CardTemplateStatusActive &&
 		templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, template.Name, id) {
 		return ErrCardTemplateNameExists
@@ -447,6 +471,10 @@ func (r *MemoryRepository) UpdateCardTemplate(_ context.Context, template CardTe
 	stored.ID = id
 	stored.WorldID = worldID
 	stored.TypeID = typeID
+	if stored.SourceSystemTemplateID != nil {
+		value := normalizeID(*stored.SourceSystemTemplateID)
+		stored.SourceSystemTemplateID = &value
+	}
 	if stored.SubtypeID != nil {
 		value := normalizeID(*stored.SubtypeID)
 		stored.SubtypeID = &value
@@ -496,49 +524,22 @@ func (r *MemoryRepository) SeedStarterCatalog(
 						ID: normalizeID(subtype.ID), Name: subtype.Name, Status: CardSubtypeStatusActive,
 					}
 				}
+				var systemKey *string
+				if strings.TrimSpace(seedType.SystemKey) != "" {
+					key := strings.TrimSpace(seedType.SystemKey)
+					systemKey = &key
+				}
 				r.cardTypes[typeID] = CardType{
-					ID: typeID, WorldID: worldID, Name: seedType.Name, Subtypes: subtypes,
+					ID: typeID, WorldID: worldID, SystemKey: systemKey, Name: seedType.Name, Subtypes: subtypes,
 					PropertyDefinitions: []CardPropertyDefinition{}, Status: CardTypeStatusActive, Version: 1,
 				}
 				r.audit = append(r.audit, AuditEntry{
 					ID: catalogseed.AuditID(worldID, "card-type", seedType.Name), ActorID: actorID,
 					WorldID: worldID, ResourceType: "card_type", ResourceID: typeID,
-					Action: EventCardTypeCreated, ChangedFields: []string{"name", "subtypes", "propertyDefinitions"},
+					Action: EventCardTypeCreated, ChangedFields: []string{"name", "systemKey", "subtypes", "propertyDefinitions"},
 					CorrelationID: correlationID, OccurredAt: occurredAt,
 				})
 			}
-		}
-		currentType, typeExists := r.cardTypes[typeID]
-		if !typeExists || normalizeID(currentType.WorldID) != worldID ||
-			currentType.Status != CardTypeStatusActive ||
-			!strings.EqualFold(strings.TrimSpace(currentType.Name), strings.TrimSpace(seedType.Name)) {
-			continue
-		}
-		for _, seedTemplate := range seedType.Templates {
-			templateID := normalizeID(seedTemplate.ID)
-			if _, exists := r.cardTemplates[templateID]; exists {
-				continue
-			}
-			if templateActiveNameExistsLocked(r.cardTemplates, worldID, typeID, seedTemplate.Name, templateID) {
-				continue
-			}
-			var subtypeID *string
-			if seedTemplate.SubtypeID != nil && templateHasSubtype(currentType, *seedTemplate.SubtypeID) {
-				value := normalizeID(*seedTemplate.SubtypeID)
-				subtypeID = &value
-			}
-			r.cardTemplates[templateID] = CardTemplate{
-				ID: templateID, WorldID: worldID, Name: seedTemplate.Name, TypeID: typeID,
-				SubtypeID: subtypeID, PropertyValues: map[string]any{}, ContentBlocks: []ContentBlock{},
-				Status: CardTemplateStatusActive, CreatedAt: occurredAt, UpdatedAt: occurredAt, Version: 1,
-			}
-			r.audit = append(r.audit, AuditEntry{
-				ID:      catalogseed.AuditID(worldID, "card-template", seedType.Name+":"+seedTemplate.Name),
-				ActorID: actorID, WorldID: worldID, ResourceType: "card_template", ResourceID: templateID,
-				Action:        EventCardTemplateCreated,
-				ChangedFields: []string{"name", "typeId", "subtypeId", "propertyValues", "contentBlocks"},
-				CorrelationID: correlationID, OccurredAt: occurredAt,
-			})
 		}
 	}
 	return nil

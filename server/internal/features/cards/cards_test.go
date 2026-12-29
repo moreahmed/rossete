@@ -336,7 +336,7 @@ func TestHTTPCardCreateGetUpdateDelete(t *testing.T) {
 		t.Fatalf("create Location = %q", rec.Header().Get("Location"))
 	}
 	if card.WorldID != cardWorldID || card.Name != "Aria" || len(card.Aliases) != 2 || card.Aliases[0] != "A" ||
-		card.TypeID != cardType.ID || card.SubtypeID == nil || *card.SubtypeID != heroSubtype.ID ||
+		card.TypeID == nil || *card.TypeID != cardType.ID || card.SubtypeID == nil || *card.SubtypeID != heroSubtype.ID ||
 		card.ParentDocumentID == nil || *card.ParentDocumentID != cardParentDocID ||
 		card.CoverImage == nil || card.CoverImage.MediaID != cardMediaID || card.CoverImage.Rotation != 90 ||
 		card.CoverImage.Crop == nil || card.CoverImage.Crop.Width == nil || *card.CoverImage.Crop.Width != 0.5 ||
@@ -683,7 +683,7 @@ func TestHTTPCardListFiltersPaginationAndSearch(t *testing.T) {
 		t.Fatalf("type filter results = %+v", results)
 	}
 	for _, item := range results.Items {
-		if item.TypeID != firstType.ID {
+		if item.TypeID == nil || *item.TypeID != firstType.ID {
 			t.Fatalf("type filter leaked wrong card: %+v", item)
 		}
 	}
@@ -745,7 +745,7 @@ func TestHTTPCardValidationStrictAndReferences(t *testing.T) {
 	f.repo.SeedCardType(otherType)
 	otherCard := Card{
 		ID: "30000000-0000-4000-8000-000000000002", WorldID: cardOtherWorldID,
-		Name: "Foreign Card", Aliases: []string{}, TypeID: otherType.ID,
+		Name: "Foreign Card", Aliases: []string{}, TypeID: testStringPtr(otherType.ID),
 		Properties: map[string]any{}, ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
 		CreatedBy: cardOwnerID, UpdatedBy: cardOwnerID, CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
 	}
@@ -787,7 +787,8 @@ func TestHTTPCardValidationStrictAndReferences(t *testing.T) {
 		{"blank name", 422, "name", func(b map[string]any) { b["name"] = "   " }},
 		{"long name", 422, "name", func(b map[string]any) { b["name"] = strings.Repeat("a", 201) }},
 		{"wrong name type", 422, "name", func(b map[string]any) { b["name"] = 42 }},
-		{"missing type", 422, "typeId", func(b map[string]any) { delete(b, "typeId") }},
+		{"omitted type with typed properties", 422, "properties", func(b map[string]any) { delete(b, "typeId") }},
+		{"null type with typed properties", 422, "properties", func(b map[string]any) { b["typeId"] = nil }},
 		{"invalid type", 422, "typeId", func(b map[string]any) { b["typeId"] = "not-a-uuid" }},
 		{"unknown type", 422, "typeId", func(b map[string]any) { b["typeId"] = cardMissingCardID }},
 		{"other world type", 422, "typeId", func(b map[string]any) { b["typeId"] = otherType.ID }},
@@ -1145,7 +1146,7 @@ func TestHTTPCardAuthorizationDocumentAndMediaHooks(t *testing.T) {
 		parent := parentID
 		card := Card{
 			ID: id, WorldID: cardWorldID, ParentDocumentID: &parent, Name: "Nested " + id[:4],
-			Aliases: []string{}, TypeID: cardType.ID, Properties: map[string]any{"title": "Nested"},
+			Aliases: []string{}, TypeID: testStringPtr(cardType.ID), Properties: map[string]any{"title": "Nested"},
 			ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
 			CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
 			CreatedAt: f.clock.Add(time.Minute), UpdatedAt: f.clock.Add(time.Minute), Version: 1,
@@ -1296,7 +1297,7 @@ func TestHTTPCardTypeChangeRevalidatesProperties(t *testing.T) {
 		t.Fatalf("valid type switch status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	updated := decodeCard(t, rec)
-	if updated.TypeID != secondType.ID || updated.SubtypeID != nil ||
+	if updated.TypeID == nil || *updated.TypeID != secondType.ID || updated.SubtypeID != nil ||
 		updated.Properties["b"] != "new value" || len(updated.Properties) != 1 {
 		t.Fatalf("unexpected type-switched card: %+v", updated)
 	}
@@ -1321,7 +1322,7 @@ func TestHTTPCardReferenceVisibilityAuthorization(t *testing.T) {
 	hiddenTargetID := "41000000-0000-4000-8000-000000000001"
 	f.repo.SeedCard(Card{
 		ID: hiddenTargetID, WorldID: cardWorldID, ParentDocumentID: &hiddenParent,
-		Name: "Hidden Target", Aliases: []string{}, TypeID: cardType.ID,
+		Name: "Hidden Target", Aliases: []string{}, TypeID: testStringPtr(cardType.ID),
 		Properties: map[string]any{"title": "Hidden"}, ContentBlocks: []ContentBlock{},
 		Status: CardStatusActive, CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
 		CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
@@ -1388,7 +1389,7 @@ func TestHTTPCardPropertyHistoricalAndReplacementSemantics(t *testing.T) {
 	legacyID := "42000000-0000-4000-8000-000000000001"
 	f.repo.SeedCard(Card{
 		ID: legacyID, WorldID: cardWorldID, Name: "Legacy", Aliases: []string{},
-		TypeID: cardType.ID, Properties: map[string]any{
+		TypeID: testStringPtr(cardType.ID), Properties: map[string]any{
 			"title": "Legacy Title", "legacyFlag": true, "legacyText": "keep",
 		},
 		ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
@@ -1570,7 +1571,7 @@ func TestHTTPCardSubtypeChangeValidatesProperties(t *testing.T) {
 	invalidID := "43000000-0000-4000-8000-000000000001"
 	f.repo.SeedCard(Card{
 		ID: invalidID, WorldID: cardWorldID, Name: "Invalid Subtype Card", Aliases: []string{},
-		TypeID: cardType.ID, SubtypeID: &cardType.Subtypes[0].ID,
+		TypeID: testStringPtr(cardType.ID), SubtypeID: testStringPtr(cardType.Subtypes[0].ID),
 		Properties: map[string]any{}, ContentBlocks: []ContentBlock{}, Status: CardStatusActive,
 		CreatedBy: cardEditorID, UpdatedBy: cardEditorID,
 		CreatedAt: f.clock, UpdatedAt: f.clock, Version: 1,
@@ -1646,4 +1647,150 @@ func TestHTTPCardPropertyReferenceShapeAndLimits(t *testing.T) {
 			t.Fatalf("non-finite number validation errors = %+v svcErr=%v", fields, svcErr)
 		}
 	}
+}
+
+func TestHTTPCardUntypedLifecycleAndAtomicConversion(t *testing.T) {
+	f := newCardFixture(t)
+	base := "/api/v1/worlds/" + cardWorldID + "/cards"
+
+	rec := f.request(http.MethodPost, base, "editor", fmt.Sprintf(`{
+		"name":"  Loose Note  ",
+		"aliases":["Note"],
+		"properties":{},
+		"contentBlocks":[{"id":%q,"type":"text","data":{"text":"Freeform"}}]
+	}`, cardBlockID1), nil)
+	if rec.Code != http.StatusCreated || rec.Header().Get("ETag") != `"1"` {
+		t.Fatalf("create untyped card status = %d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	untyped := decodeCard(t, rec)
+	if untyped.TypeID != nil || untyped.SubtypeID != nil || untyped.Name != "Loose Note" ||
+		untyped.Properties == nil || len(untyped.Properties) != 0 || len(untyped.Aliases) != 1 ||
+		len(untyped.ContentBlocks) != 1 || untyped.ContentBlocks[0].Data["text"] != "Freeform" {
+		t.Fatalf("unexpected untyped card: %+v", untyped)
+	}
+
+	// An explicit null typeId is equivalent to omitting it.
+	rec = f.request(http.MethodPost, base, "editor",
+		`{"name":"Null Typed Note","typeId":null,"subtypeId":null,"properties":{}}`, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create null-type card status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if nullTyped := decodeCard(t, rec); nullTyped.TypeID != nil || nullTyped.SubtypeID != nil ||
+		nullTyped.Properties == nil || len(nullTyped.Properties) != 0 {
+		t.Fatalf("unexpected null-type card: %+v", nullTyped)
+	}
+
+	cardType := f.fullType()
+	rec = f.request(http.MethodGet, base, "viewer", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list cards with untyped status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	page := decodeCardPage(t, rec)
+	foundUntyped := false
+	for _, item := range page.Items {
+		if item.ID == untyped.ID {
+			foundUntyped = true
+			if item.TypeID != nil {
+				t.Fatalf("listed untyped card has type: %+v", item)
+			}
+		}
+	}
+	if !foundUntyped {
+		t.Fatalf("untyped card missing from unfiltered list: %+v", page.Items)
+	}
+	rec = f.request(http.MethodGet, base+"?typeId="+cardType.ID, "viewer", "", nil)
+	if filtered := decodeCardPage(t, rec); rec.Code != http.StatusOK || len(filtered.Items) != 0 {
+		t.Fatalf("typed filter included untyped cards: %d %+v", rec.Code, filtered.Items)
+	}
+
+	// Untyped Cards retain ordinary mutable fields.
+	rec = f.request(http.MethodPatch, base+"/"+untyped.ID, "editor",
+		`{"name":"Renamed Note","aliases":["Updated"],"properties":{}}`,
+		map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("update untyped card status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	updatedUntyped := decodeCard(t, rec)
+	if updatedUntyped.Name != "Renamed Note" || updatedUntyped.TypeID != nil || updatedUntyped.SubtypeID != nil ||
+		updatedUntyped.Properties == nil || len(updatedUntyped.Properties) != 0 {
+		t.Fatalf("unexpected updated untyped card: %+v", updatedUntyped)
+	}
+
+	rec = f.request(http.MethodPatch, base+"/"+untyped.ID, "editor",
+		fmt.Sprintf(`{"subtypeId":%q}`, cardType.Subtypes[0].ID),
+		map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "subtypeId") {
+		t.Fatalf("untyped subtype rejection status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, base+"/"+untyped.ID, "editor",
+		`{"properties":{"title":"Not allowed"}}`, map[string]string{"If-Match": `"2"`})
+	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "properties") {
+		t.Fatalf("untyped property rejection status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodGet, base+"/"+untyped.ID, "viewer", "", nil)
+	if got := decodeCard(t, rec); rec.Code != http.StatusOK || got.Version != 2 ||
+		got.Name != "Renamed Note" || len(got.Properties) != 0 {
+		t.Fatalf("invalid untyped updates changed card: %d %+v", rec.Code, got)
+	}
+
+	typed := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Typed Card","typeId":%q,"subtypeId":%q,"properties":{"title":"Typed Title"}}`,
+		cardType.ID, cardType.Subtypes[0].ID,
+	), nil)
+	typedPath := base + "/" + typed.ID
+	for _, body := range []string{
+		`{"typeId":null}`,
+		`{"typeId":null,"subtypeId":null}`,
+		`{"typeId":null,"properties":{}}`,
+		`{"typeId":null,"subtypeId":null,"properties":{"title":"Typed Title"}}`,
+	} {
+		rec = f.request(http.MethodPatch, typedPath, "editor", body, map[string]string{"If-Match": `"1"`})
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("incomplete conversion %s status = %d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+	rec = f.request(http.MethodGet, typedPath, "viewer", "", nil)
+	if unchanged := decodeCard(t, rec); rec.Code != http.StatusOK || unchanged.Version != 1 ||
+		unchanged.TypeID == nil || *unchanged.TypeID != cardType.ID ||
+		unchanged.SubtypeID == nil || *unchanged.SubtypeID != cardType.Subtypes[0].ID ||
+		unchanged.Properties["title"] != "Typed Title" {
+		t.Fatalf("conflicted conversion modified card: %d %+v", rec.Code, unchanged)
+	}
+
+	rec = f.request(http.MethodPatch, typedPath, "editor",
+		`{"typeId":null,"subtypeId":null,"properties":{}}`, map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
+		t.Fatalf("atomic conversion status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	converted := decodeCard(t, rec)
+	if converted.TypeID != nil || converted.SubtypeID != nil ||
+		converted.Properties == nil || len(converted.Properties) != 0 || converted.Version != 2 {
+		t.Fatalf("unexpected converted card: %+v", converted)
+	}
+
+	// A typed Card with no stored properties may convert without an explicit
+	// properties patch, but subtypeId must still be explicitly nulled.
+	emptyType := f.createType("admin", `{"name":"Plain"}`)
+	emptyTyped := f.createCard("editor", fmt.Sprintf(
+		`{"name":"Empty Typed","typeId":%q,"properties":{}}`, emptyType.ID,
+	), nil)
+	emptyPath := base + "/" + emptyTyped.ID
+	rec = f.request(http.MethodPatch, emptyPath, "editor", `{"typeId":null}`,
+		map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conversion without subtypeId status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodPatch, emptyPath, "editor", `{"typeId":null,"subtypeId":null}`,
+		map[string]string{"If-Match": `"1"`})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty-property conversion status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	emptyConverted := decodeCard(t, rec)
+	if emptyConverted.TypeID != nil || emptyConverted.SubtypeID != nil || len(emptyConverted.Properties) != 0 {
+		t.Fatalf("unexpected empty-property converted card: %+v", emptyConverted)
+	}
+}
+
+func testStringPtr(value string) *string {
+	return &value
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
@@ -18,9 +17,11 @@ type PostgresExecutor interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// SeedPostgres idempotently inserts the starter catalog for an existing World.
-// Matching seed rows are inserted, existing rows (including user-edited seed
-// copies) are left untouched, and audits are created only for rows inserted.
+// SeedPostgres idempotently inserts the starter World type catalog for an
+// existing World. System templates are global platform resources and are not
+// copied into Worlds. Matching seed rows are inserted, existing rows
+// (including user-edited seed copies) are left untouched, and audits are
+// created only for rows inserted.
 func SeedPostgres(
 	ctx context.Context,
 	exec PostgresExecutor,
@@ -31,7 +32,8 @@ func SeedPostgres(
 	return SeedPostgresCatalog(ctx, exec, Build(worldID), worldID, actorID, correlationID, occurredAt)
 }
 
-// SeedPostgresCatalog inserts a prebuilt catalog using the supplied executor.
+// SeedPostgresCatalog inserts a prebuilt World type catalog using the supplied
+// executor.
 func SeedPostgresCatalog(
 	ctx context.Context,
 	exec PostgresExecutor,
@@ -55,14 +57,14 @@ func SeedPostgresCatalog(
 			return err
 		}
 		typeResult, err := exec.ExecContext(ctx, `INSERT INTO card_types
-			(id, world_id, name, subtypes, property_definitions, status, created_at, updated_at, version)
-			SELECT $1, $2, $3, $4::jsonb, '[]'::jsonb, 'active', $5, $5, 1
+			(id, world_id, system_key, name, subtypes, property_definitions, status, created_at, updated_at, version)
+			SELECT $1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 'active', $6, $6, 1
 			WHERE NOT EXISTS (
 				SELECT 1 FROM card_types
-				WHERE world_id = $2 AND lower(name) = lower($3) AND status = 'active'
+				WHERE world_id = $2 AND lower(name) = lower($4) AND status = 'active'
 			)
 			ON CONFLICT DO NOTHING`,
-			cardType.ID, worldID, cardType.Name, string(subtypesJSON), occurredAt.UTC())
+			cardType.ID, worldID, cardType.SystemKey, cardType.Name, string(subtypesJSON), occurredAt.UTC())
 		if err != nil {
 			return err
 		}
@@ -71,87 +73,12 @@ func SeedPostgresCatalog(
 		} else if inserted > 0 {
 			if err := insertSeedAudit(ctx, exec, AuditID(worldID, "card-type", cardType.Name),
 				actorID, worldID, correlationID, "card_type.created", "card_type", cardType.ID,
-				[]string{"name", "subtypes", "propertyDefinitions"}, occurredAt); err != nil {
+				[]string{"name", "systemKey", "subtypes", "propertyDefinitions"}, occurredAt); err != nil {
 				return err
-			}
-		}
-
-		// Only seed templates when this deterministic type identity exists. If
-		// an unrelated active type already holds the name, leave it alone.
-		var typeExists bool
-		if err := exec.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM card_types
-			WHERE id = $1 AND world_id = $2 AND lower(name) = lower($3) AND status = 'active'
-		)`, cardType.ID, worldID, cardType.Name).Scan(&typeExists); err != nil {
-			return err
-		}
-		if !typeExists {
-			continue
-		}
-
-		existingSubtypes, err := currentSubtypeIDs(ctx, exec, worldID, cardType.ID)
-		if err != nil {
-			return err
-		}
-		for _, template := range cardType.Templates {
-			var subtypeValue any
-			if template.SubtypeID != nil && existingSubtypes[*template.SubtypeID] {
-				subtypeValue = *template.SubtypeID
-			}
-			templateResult, err := exec.ExecContext(ctx, `INSERT INTO card_templates
-				(id, world_id, name, type_id, subtype_id, property_values, content_blocks,
-				 status, created_at, updated_at, version)
-				SELECT $1, $2, $3, $4, CAST($5 AS UUID), '{}'::jsonb, '[]'::jsonb, 'active', $6, $6, 1
-				WHERE NOT EXISTS (
-					SELECT 1 FROM card_templates
-					WHERE world_id = $2 AND type_id = $4 AND lower(name) = lower($3) AND status = 'active'
-				)
-				ON CONFLICT DO NOTHING`,
-				template.ID, worldID, template.Name, template.TypeID, subtypeValue, occurredAt.UTC())
-			if err != nil {
-				return err
-			}
-			if inserted, err := templateResult.RowsAffected(); err != nil {
-				return err
-			} else if inserted > 0 {
-				if err := insertSeedAudit(ctx, exec, AuditID(worldID, "card-template", cardType.Name+":"+template.Name),
-					actorID, worldID, correlationID, "card_template.created", "card_template", template.ID,
-					[]string{"name", "typeId", "subtypeId", "propertyValues", "contentBlocks"}, occurredAt); err != nil {
-					return err
-				}
 			}
 		}
 	}
 	return nil
-}
-
-func currentSubtypeIDs(
-	ctx context.Context,
-	exec PostgresExecutor,
-	worldID, typeID string,
-) (map[string]bool, error) {
-	var raw []byte
-	err := exec.QueryRowContext(ctx, `SELECT subtypes FROM card_types
-		WHERE id = $1 AND world_id = $2`, typeID, worldID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return map[string]bool{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var subtypes []struct {
-		ID string `json:"id"`
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &subtypes); err != nil {
-			return nil, err
-		}
-	}
-	result := make(map[string]bool, len(subtypes))
-	for _, subtype := range subtypes {
-		result[strings.ToLower(strings.TrimSpace(subtype.ID))] = true
-	}
-	return result, nil
 }
 
 func insertSeedAudit(

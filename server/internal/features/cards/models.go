@@ -79,6 +79,7 @@ type CardPropertyDefinition struct {
 type CardType struct {
 	ID                  string                   `json:"id"`
 	WorldID             string                   `json:"worldId"`
+	SystemKey           *string                  `json:"systemKey"`
 	Name                string                   `json:"name"`
 	Subtypes            []CardSubtype            `json:"subtypes"`
 	PropertyDefinitions []CardPropertyDefinition `json:"propertyDefinitions"`
@@ -115,7 +116,7 @@ type Card struct {
 	ParentDocumentID *string        `json:"parentDocumentId"`
 	Name             string         `json:"name"`
 	Aliases          []string       `json:"aliases"`
-	TypeID           string         `json:"typeId"`
+	TypeID           *string        `json:"typeId"`
 	SubtypeID        *string        `json:"subtypeId"`
 	CoverImage       *CoverImage    `json:"coverImage"`
 	Properties       map[string]any `json:"properties"`
@@ -154,7 +155,7 @@ type CreateCardRequest struct {
 	ParentDocumentID *string
 	Name             string
 	Aliases          []string
-	TypeID           string
+	TypeID           *string
 	SubtypeID        *string
 	CoverImage       *CoverImage
 	Properties       map[string]any
@@ -170,6 +171,7 @@ type UpdateCardRequest struct {
 	Aliases             []string
 	AliasesSet          bool
 	TypeID              *string
+	TypeIDSet           bool
 	SubtypeID           *string
 	SubtypeIDSet        bool
 	CoverImage          *CoverImage
@@ -182,7 +184,7 @@ func (r UpdateCardRequest) Empty() bool {
 	return r.ParentDocumentID == nil && !r.ParentDocumentIDSet &&
 		r.Name == nil &&
 		r.Aliases == nil && !r.AliasesSet &&
-		r.TypeID == nil &&
+		r.TypeID == nil && !r.TypeIDSet &&
 		r.SubtypeID == nil && !r.SubtypeIDSet &&
 		r.CoverImage == nil && !r.CoverImageSet &&
 		r.Properties == nil && !r.PropertiesSet
@@ -221,26 +223,45 @@ func (r UpdateCardTypeRequest) Empty() bool {
 
 // CardTemplate is a World-scoped reusable initial Card structure.
 type CardTemplate struct {
-	ID             string             `json:"id"`
-	WorldID        string             `json:"worldId"`
-	Name           string             `json:"name"`
-	TypeID         string             `json:"typeId"`
-	SubtypeID      *string            `json:"subtypeId"`
-	PropertyValues map[string]any     `json:"propertyValues"`
-	ContentBlocks  []ContentBlock     `json:"contentBlocks"`
-	Status         CardTemplateStatus `json:"status"`
-	CreatedAt      time.Time          `json:"createdAt"`
-	UpdatedAt      time.Time          `json:"updatedAt"`
-	Version        int                `json:"version"`
+	ID                           string             `json:"id"`
+	WorldID                      string             `json:"worldId"`
+	SourceSystemTemplateID       *string            `json:"sourceSystemTemplateId"`
+	SourceSystemTemplateVersion  *int               `json:"sourceSystemTemplateVersion"`
+	Name                         string             `json:"name"`
+	TypeID                       *string            `json:"typeId"`
+	SubtypeID                    *string            `json:"subtypeId"`
+	PropertyValues               map[string]any     `json:"propertyValues"`
+	ContentBlocks                []ContentBlock     `json:"contentBlocks"`
+	Status                       CardTemplateStatus `json:"status"`
+	CreatedAt                    time.Time          `json:"createdAt"`
+	UpdatedAt                    time.Time          `json:"updatedAt"`
+	Version                      int                `json:"version"`
+}
+
+// SystemCardTemplate is an immutable platform-owned template available to all
+// Worlds. Typed templates reference stable platform keys rather than World IDs.
+type SystemCardTemplate struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	TypeKey        *string        `json:"typeKey"`
+	SubtypeKey     *string        `json:"subtypeKey"`
+	PropertyValues map[string]any `json:"propertyValues"`
+	ContentBlocks  []ContentBlock `json:"contentBlocks"`
+	Version        int            `json:"version"`
 }
 
 // CreateCardTemplateRequest is the payload for POST /card-templates.
 type CreateCardTemplateRequest struct {
-	Name           string
-	TypeID         string
-	SubtypeID      *string
-	PropertyValues map[string]any
-	ContentBlocks  []ContentBlock
+	Name                 string
+	TypeID               *string
+	TypeIDSet            bool
+	SubtypeID            *string
+	SubtypeIDSet         bool
+	SourceSystemTemplateID *string
+	PropertyValues       map[string]any
+	PropertyValuesSet    bool
+	ContentBlocks        []ContentBlock
+	ContentBlocksSet     bool
 }
 
 // UpdateCardTemplateRequest is the merge-patch payload for PATCH Card templates.
@@ -266,15 +287,24 @@ type CardTemplateListFilter struct {
 	IncludeArchived bool
 }
 
+// Template source values returned in apply results.
+const (
+	TemplateSourceSystem = "system"
+	TemplateSourceWorld  = "world"
+)
+
 // CardTemplateApplyResult is the normalized Card seed returned by apply. It
 // never claims a Card was created.
 type CardTemplateApplyResult struct {
-	TemplateID      string         `json:"templateId"`
-	TemplateVersion int            `json:"templateVersion"`
-	TypeID          string         `json:"typeId"`
-	SubtypeID       *string        `json:"subtypeId"`
-	Properties      map[string]any `json:"properties"`
-	ContentBlocks   []ContentBlock `json:"contentBlocks"`
+	TemplateID                          string         `json:"templateId"`
+	TemplateVersion                     int            `json:"templateVersion"`
+	TemplateSource                      string         `json:"templateSource"`
+	TemplateSourceSystemTemplateID      *string        `json:"templateSourceSystemTemplateId"`
+	TemplateSourceSystemTemplateVersion *int           `json:"templateSourceSystemTemplateVersion"`
+	TypeID                              *string        `json:"typeId"`
+	SubtypeID                           *string        `json:"subtypeId"`
+	Properties                          map[string]any `json:"properties"`
+	ContentBlocks                       []ContentBlock `json:"contentBlocks"`
 }
 
 // AuditEntry captures one Card or Card-type mutation for the audit trail.
@@ -300,6 +330,14 @@ type IdempotencyRecord struct {
 }
 
 func cloneStringPtr(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneIntPtr(value *int) *int {
 	if value == nil {
 		return nil
 	}
@@ -406,6 +444,7 @@ func cloneCard(card Card) Card {
 	card = normalizeCard(card)
 	cloned := card
 	cloned.ParentDocumentID = cloneStringPtr(card.ParentDocumentID)
+	cloned.TypeID = cloneStringPtr(card.TypeID)
 	cloned.SubtypeID = cloneStringPtr(card.SubtypeID)
 	cloned.CoverImage = cloneCoverImage(card.CoverImage)
 	cloned.Aliases = append([]string(nil), card.Aliases...)
@@ -424,6 +463,7 @@ func normalizeSubtypeStatus(status CardSubtypeStatus) CardSubtypeStatus {
 
 func cloneCardType(cardType CardType) CardType {
 	cloned := cardType
+	cloned.SystemKey = cloneStringPtr(cardType.SystemKey)
 	cloned.Subtypes = make([]CardSubtype, len(cardType.Subtypes))
 	for index, subtype := range cardType.Subtypes {
 		subtype.Status = normalizeSubtypeStatus(subtype.Status)
@@ -458,9 +498,29 @@ func normalizeCardTemplate(template CardTemplate) CardTemplate {
 func cloneCardTemplate(template CardTemplate) CardTemplate {
 	template = normalizeCardTemplate(template)
 	cloned := template
+	cloned.SourceSystemTemplateID = cloneStringPtr(template.SourceSystemTemplateID)
+	cloned.SourceSystemTemplateVersion = cloneIntPtr(template.SourceSystemTemplateVersion)
+	cloned.TypeID = cloneStringPtr(template.TypeID)
 	cloned.SubtypeID = cloneStringPtr(template.SubtypeID)
 	cloned.PropertyValues = cloneProperties(template.PropertyValues)
 	cloned.ContentBlocks = cloneContentBlocks(template.ContentBlocks)
+	return cloned
+}
+
+func cloneSystemCardTemplate(template SystemCardTemplate) SystemCardTemplate {
+	cloned := template
+	cloned.TypeKey = cloneStringPtr(template.TypeKey)
+	cloned.SubtypeKey = cloneStringPtr(template.SubtypeKey)
+	if template.PropertyValues == nil {
+		cloned.PropertyValues = map[string]any{}
+	} else {
+		cloned.PropertyValues = cloneProperties(template.PropertyValues)
+	}
+	if template.ContentBlocks == nil {
+		cloned.ContentBlocks = []ContentBlock{}
+	} else {
+		cloned.ContentBlocks = cloneContentBlocks(template.ContentBlocks)
+	}
 	return cloned
 }
 

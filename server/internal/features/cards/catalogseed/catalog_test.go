@@ -73,28 +73,25 @@ func TestBuildMaterializesDeterministicUniqueIDs(t *testing.T) {
 		seen[id] = kind
 	}
 
-	totalTemplates := 0
+	totalSubtypes := 0
 	for index, cardType := range first.Types {
 		add("type:"+cardType.Name, cardType.ID)
 		if cardType.ID != second.Types[index].ID {
 			t.Fatalf("type %s ID is not deterministic", cardType.Name)
 		}
-		if len(cardType.Subtypes) != len(cardType.Templates) {
-			t.Fatalf("%s subtypes/templates mismatch: %d/%d", cardType.Name, len(cardType.Subtypes), len(cardType.Templates))
+		if cardType.SystemKey == "" || cardType.SystemKey != second.Types[index].SystemKey {
+			t.Fatalf("type %s system key = %q", cardType.Name, cardType.SystemKey)
 		}
-		for subtypeIndex, subtype := range cardType.Subtypes {
+		for _, subtype := range cardType.Subtypes {
 			add("subtype:"+cardType.Name+"/"+subtype.Name, subtype.ID)
-			template := cardType.Templates[subtypeIndex]
-			add("template:"+cardType.Name+"/"+template.Name, template.ID)
-			if subtype.Name != template.Name || template.TypeID != cardType.ID ||
-				template.SubtypeID == nil || *template.SubtypeID != subtype.ID {
-				t.Fatalf("unexpected paired template for %s/%s: %+v", cardType.Name, subtype.Name, template)
+			if subtype.Key == "" {
+				t.Fatalf("subtype %s/%s has no stable key", cardType.Name, subtype.Name)
 			}
-			totalTemplates++
+			totalSubtypes++
 		}
 	}
-	if totalTemplates != 115 {
-		t.Fatalf("total templates = %d, want 115", totalTemplates)
+	if totalSubtypes != 115 {
+		t.Fatalf("total subtypes = %d, want 115", totalSubtypes)
 	}
 
 	other := Build("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
@@ -102,19 +99,53 @@ func TestBuildMaterializesDeterministicUniqueIDs(t *testing.T) {
 		if cardType.ID == other.Types[index].ID {
 			t.Fatalf("type %s ID is shared across Worlds", cardType.Name)
 		}
-		if len(cardType.Templates) == 0 {
-			continue
+		if cardType.SystemKey != other.Types[index].SystemKey {
+			t.Fatalf("type %s system key is not stable across Worlds", cardType.Name)
 		}
-		if cardType.Templates[0].ID == other.Types[index].Templates[0].ID {
-			t.Fatalf("type %s template ID is shared across Worlds", cardType.Name)
+		if len(cardType.Subtypes) > 0 && cardType.Subtypes[0].ID == other.Types[index].Subtypes[0].ID {
+			t.Fatalf("type %s subtype ID is shared across Worlds", cardType.Name)
 		}
 	}
 
-	if AuditID(worldID, "card-template", "Character:Investigator") !=
-		AuditID(strings.ToUpper(worldID), "card-template", "Character:Investigator") {
+	if AuditID(worldID, "card-type", "Character") !=
+		AuditID(strings.ToUpper(worldID), "card-type", "Character") {
 		t.Fatal("audit IDs are not deterministic")
 	}
-	if AuditID(worldID, "card-type", "Character") == AuditID(worldID, "card-template", "Character") {
-		t.Fatal("audit IDs collide across kinds")
+	if AuditID(worldID, "card-type", "Character") == AuditID(worldID, "card-type", "Item") {
+		t.Fatal("audit IDs collide across keys")
+	}
+}
+
+func TestSystemTemplatesAreGlobalStableAndKeyed(t *testing.T) {
+	first := SystemTemplates()
+	second := SystemTemplates()
+	if len(first) != 115 {
+		t.Fatalf("system templates = %d, want 115", len(first))
+	}
+	seen := map[string]bool{}
+	for index, template := range first {
+		if seen[template.ID] {
+			t.Fatalf("duplicate system template ID %q", template.ID)
+		}
+		seen[template.ID] = true
+		if template.TypeKey == "" || template.SubtypeKey == "" || template.Version < 1 || template.Name == "" {
+			t.Fatalf("incomplete system template: %+v", template)
+		}
+		if template != second[index] {
+			t.Fatalf("system template %d is not stable", index)
+		}
+		resolvedTypeKey, ok := SystemTemplateByID(template.ID)
+		if !ok || resolvedTypeKey != template {
+			t.Fatalf("SystemTemplateByID(%q) = %+v, %v", template.ID, resolvedTypeKey, ok)
+		}
+		subtypeID, ok := ResolveSubtypeID(
+			"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", template.TypeKey, template.SubtypeKey,
+		)
+		if !ok || subtypeID == "" {
+			t.Fatalf("could not resolve subtype for %+v", template)
+		}
+	}
+	if _, ok := SystemTemplateByID("00000000-0000-4000-8000-000000000000"); ok {
+		t.Fatal("unknown system template resolved")
 	}
 }

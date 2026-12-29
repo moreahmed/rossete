@@ -37,6 +37,17 @@ func nullableText(value *string) any {
 	return normalizeID(*value)
 }
 
+func nullableString(value *string) any {
+	if value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return nil
+	}
+	return trimmed
+}
+
 func nullableTime(value *time.Time) any {
 	if value == nil {
 		return nil
@@ -118,7 +129,7 @@ func (r *PostgresRepository) CreateCard(ctx context.Context, card Card, idempote
 		 created_at, updated_at, deleted_at, version)
 		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17)`,
 		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
-		card.Name, string(aliasesJSON), normalizeID(card.TypeID), nullableText(card.SubtypeID),
+		card.Name, string(aliasesJSON), nullableText(card.TypeID), nullableText(card.SubtypeID),
 		coverJSON, string(propertiesJSON), string(blocksJSON), string(card.Status),
 		normalizeID(card.CreatedBy), normalizeID(card.UpdatedBy),
 		card.CreatedAt.UTC(), card.UpdatedAt.UTC(), nullableTime(card.DeletedAt), card.Version)
@@ -262,7 +273,7 @@ func (r *PostgresRepository) UpdateCard(ctx context.Context, card Card, expected
 		updated_at = $13, deleted_at = $14, version = $15
 		WHERE id = $1 AND world_id = $2 AND version = $16`,
 		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
-		card.Name, string(aliasesJSON), normalizeID(card.TypeID), nullableText(card.SubtypeID),
+		card.Name, string(aliasesJSON), nullableText(card.TypeID), nullableText(card.SubtypeID),
 		coverJSON, string(propertiesJSON), string(blocksJSON), string(card.Status),
 		normalizeID(card.UpdatedBy), card.UpdatedAt.UTC(), nullableTime(card.DeletedAt),
 		card.Version, expectedVersion)
@@ -292,12 +303,12 @@ func (r *PostgresRepository) UpdateCard(ctx context.Context, card Card, expected
 
 func scanCard(row rowScanner) (Card, error) {
 	var card Card
-	var parentDocumentID, subtypeID sql.NullString
+	var parentDocumentID, typeID, subtypeID sql.NullString
 	var aliasesRaw, coverRaw, propertiesRaw, blocksRaw []byte
 	var deletedAt sql.NullTime
 	err := row.Scan(
 		&card.ID, &card.WorldID, &parentDocumentID, &card.Name, &aliasesRaw,
-		&card.TypeID, &subtypeID, &coverRaw, &propertiesRaw, &blocksRaw,
+		&typeID, &subtypeID, &coverRaw, &propertiesRaw, &blocksRaw,
 		&card.Status, &card.CreatedBy, &card.UpdatedBy,
 		&card.CreatedAt, &card.UpdatedAt, &deletedAt, &card.Version,
 	)
@@ -310,6 +321,10 @@ func scanCard(row rowScanner) (Card, error) {
 	if parentDocumentID.Valid {
 		value := parentDocumentID.String
 		card.ParentDocumentID = &value
+	}
+	if typeID.Valid {
+		value := typeID.String
+		card.TypeID = &value
 	}
 	if subtypeID.Valid {
 		value := subtypeID.String
@@ -360,9 +375,9 @@ func (r *PostgresRepository) CreateCardType(ctx context.Context, cardType CardTy
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `INSERT INTO card_types
-		(id, world_id, name, subtypes, property_definitions, status, created_at, updated_at, version)
-		VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$7,$8)`,
-		normalizeID(cardType.ID), normalizeID(cardType.WorldID), cardType.Name,
+		(id, world_id, system_key, name, subtypes, property_definitions, status, created_at, updated_at, version)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$8,$9)`,
+		normalizeID(cardType.ID), normalizeID(cardType.WorldID), nullableString(cardType.SystemKey), cardType.Name,
 		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
 		audit.OccurredAt.UTC(), cardType.Version)
 	if err != nil {
@@ -417,11 +432,11 @@ func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardTy
 
 	result, err := tx.ExecContext(ctx, `UPDATE card_types SET
 		name = $3, subtypes = $4::jsonb, property_definitions = $5::jsonb,
-		status = $6, updated_at = $7, version = $8
+		status = $6, updated_at = $7, version = $8, system_key = $10
 		WHERE id = $1 AND world_id = $2 AND version = $9`,
 		normalizeID(cardType.ID), normalizeID(cardType.WorldID), cardType.Name,
 		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
-		audit.OccurredAt.UTC(), cardType.Version, expectedVersion)
+		audit.OccurredAt.UTC(), cardType.Version, expectedVersion, nullableString(cardType.SystemKey))
 	if err != nil {
 		if mapped := mapCardTypePostgresError(err); mapped != nil {
 			return mapped
@@ -449,8 +464,8 @@ func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardTy
 	return tx.Commit()
 }
 
-const cardTemplateColumns = `id, world_id, name, type_id, subtype_id, property_values,
-	content_blocks, status, created_at, updated_at, version`
+const cardTemplateColumns = `id, world_id, source_system_template_id, source_system_template_version,
+	name, type_id, subtype_id, property_values, content_blocks, status, created_at, updated_at, version`
 
 func (r *PostgresRepository) CreateCardTemplate(ctx context.Context, template CardTemplate, audit AuditEntry) error {
 	propertiesJSON, err := jsonBytes(template.PropertyValues)
@@ -461,6 +476,10 @@ func (r *PostgresRepository) CreateCardTemplate(ctx context.Context, template Ca
 	if err != nil {
 		return err
 	}
+	var sourceVersion any
+	if template.SourceSystemTemplateVersion != nil {
+		sourceVersion = *template.SourceSystemTemplateVersion
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -468,11 +487,13 @@ func (r *PostgresRepository) CreateCardTemplate(ctx context.Context, template Ca
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `INSERT INTO card_templates
-		(id, world_id, name, type_id, subtype_id, property_values, content_blocks,
+		(id, world_id, source_system_template_id, source_system_template_version,
+		 name, type_id, subtype_id, property_values, content_blocks,
 		 status, created_at, updated_at, version)
-		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11)`,
-		normalizeID(template.ID), normalizeID(template.WorldID), template.Name,
-		normalizeID(template.TypeID), nullableText(template.SubtypeID),
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)`,
+		normalizeID(template.ID), normalizeID(template.WorldID),
+		nullableText(template.SourceSystemTemplateID), sourceVersion, template.Name,
+		nullableText(template.TypeID), nullableText(template.SubtypeID),
 		string(propertiesJSON), string(blocksJSON), string(template.Status),
 		template.CreatedAt.UTC(), template.UpdatedAt.UTC(), template.Version)
 	if err != nil {
@@ -582,10 +603,12 @@ func (r *PostgresRepository) SeedStarterCatalog(
 
 func scanCardTemplate(row rowScanner) (CardTemplate, error) {
 	var template CardTemplate
-	var subtypeID sql.NullString
+	var sourceSystemTemplateID, typeID, subtypeID sql.NullString
+	var sourceSystemTemplateVersion sql.NullInt64
 	var propertiesRaw, blocksRaw []byte
 	err := row.Scan(
-		&template.ID, &template.WorldID, &template.Name, &template.TypeID, &subtypeID,
+		&template.ID, &template.WorldID, &sourceSystemTemplateID, &sourceSystemTemplateVersion,
+		&template.Name, &typeID, &subtypeID,
 		&propertiesRaw, &blocksRaw, &template.Status, &template.CreatedAt,
 		&template.UpdatedAt, &template.Version,
 	)
@@ -594,6 +617,18 @@ func scanCardTemplate(row rowScanner) (CardTemplate, error) {
 	}
 	if err != nil {
 		return CardTemplate{}, err
+	}
+	if sourceSystemTemplateID.Valid {
+		value := sourceSystemTemplateID.String
+		template.SourceSystemTemplateID = &value
+	}
+	if sourceSystemTemplateVersion.Valid {
+		value := int(sourceSystemTemplateVersion.Int64)
+		template.SourceSystemTemplateVersion = &value
+	}
+	if typeID.Valid {
+		value := typeID.String
+		template.TypeID = &value
 	}
 	if subtypeID.Valid {
 		value := subtypeID.String
@@ -627,17 +662,22 @@ func mapCardTemplatePostgresError(err error) error {
 	}
 }
 
-const cardTypeColumns = `id, world_id, name, subtypes, property_definitions, status, version`
+const cardTypeColumns = `id, world_id, system_key, name, subtypes, property_definitions, status, version`
 
 func scanCardType(row rowScanner) (CardType, error) {
 	var cardType CardType
+	var systemKey sql.NullString
 	var subtypesRaw, definitionsRaw []byte
-	err := row.Scan(&cardType.ID, &cardType.WorldID, &cardType.Name, &subtypesRaw, &definitionsRaw, &cardType.Status, &cardType.Version)
+	err := row.Scan(&cardType.ID, &cardType.WorldID, &systemKey, &cardType.Name, &subtypesRaw, &definitionsRaw, &cardType.Status, &cardType.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CardType{}, ErrCardTypeNotFound
 	}
 	if err != nil {
 		return CardType{}, err
+	}
+	if systemKey.Valid {
+		value := systemKey.String
+		cardType.SystemKey = &value
 	}
 	if len(subtypesRaw) > 0 {
 		if err := json.Unmarshal(subtypesRaw, &cardType.Subtypes); err != nil {
