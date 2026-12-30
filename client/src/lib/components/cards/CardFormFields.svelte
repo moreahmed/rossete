@@ -3,15 +3,13 @@
 	import { listCards, type Card, type CardType, type ContentBlock } from '#lib/api/cards.ts';
 	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
 	import { cardErrorText } from '#lib/cards/errors.ts';
-	import {
-		normalizeCoverRotation,
-		type CardFormValues,
-		type CoverRotation
-	} from '#lib/cards/form.ts';
+	import { type CardFormValues } from '#lib/cards/form.ts';
 	import { propertyKindLabel } from '#lib/cards/types.ts';
 	import BlockEditor from '#lib/components/cards/BlockEditor.svelte';
 	import BlockList from '#lib/components/cards/BlockList.svelte';
 	import CardReferencePicker from '#lib/components/cards/CardReferencePicker.svelte';
+	import CoverImagePicker from '#lib/components/cards/CoverImagePicker.svelte';
+	import Modal from '#lib/components/Modal.svelte';
 
 	interface Props {
 		onTypeChange?: () => void;
@@ -35,7 +33,7 @@
 		originalCard = null
 	}: Props = $props();
 
-	const rotations: CoverRotation[] = [0, 90, 180, 270];
+	let convertModalOpen = $state(false);
 
 	let selectedType = $derived(cardTypes.find((type) => type.id === values.typeId) ?? null);
 	let typeChoices = $derived.by(() => {
@@ -117,10 +115,15 @@
 	let blockNotice = $state<string | null>(null);
 
 	$effect(() => {
-		values.properties = values.properties ?? {};
+		if (!selectedType || !values.typeId) return;
+		const currentProperties = values.properties;
+		if (!currentProperties) {
+			values.properties = {};
+		}
+		const properties = values.properties;
 		for (const definition of definitions) {
-			if (!(definition.key in values.properties)) {
-				values.properties[definition.key] = '';
+			if (!(definition.key in properties)) {
+				properties[definition.key] = '';
 			}
 		}
 	});
@@ -131,17 +134,38 @@
 	}
 
 	function handleTypeChange(event: Event) {
-		const nextTypeId = (event.currentTarget as HTMLSelectElement).value;
+		const select = event.currentTarget as HTMLSelectElement;
+		const nextTypeId = select.value;
+		const previousTypeId = values.typeId;
+
+		if (previousTypeId && !nextTypeId) {
+			select.value = previousTypeId;
+			convertModalOpen = true;
+			return;
+		}
+
+		const nextType = cardTypes.find((type) => type.id === nextTypeId) ?? null;
+		const nextTypeNeedsReferences = (nextType?.propertyDefinitions ?? []).some(
+			(definition) => definition.kind === 'cardReference'
+		);
 		values.typeId = nextTypeId;
+		if (!previousTypeId) {
+			values.subtypeId = '';
+			onTypeChange?.();
+			if (nextTypeNeedsReferences && worldId && !referenceOptionsLoaded) {
+				void loadReferenceOptions(worldId);
+			}
+			return;
+		}
 		onTypeChange?.();
-		const nextTypeNeedsReferences = (
-			cardTypes.find((type) => type.id === nextTypeId)?.propertyDefinitions ?? []
-		).some((definition) => definition.kind === 'cardReference');
 		if (nextTypeNeedsReferences && worldId && !referenceOptionsLoaded) {
 			void loadReferenceOptions(worldId);
 		}
+		if (!nextTypeId) {
+			values.subtypeId = '';
+			return;
+		}
 		if (!values.subtypeId) return;
-		const nextType = cardTypes.find((type) => type.id === nextTypeId) ?? null;
 		const retainedSubtype =
 			mode === 'edit' &&
 			Boolean(originalCard) &&
@@ -155,6 +179,24 @@
 		) {
 			values.subtypeId = '';
 		}
+	}
+
+	function cancelConvertToUntyped() {
+		convertModalOpen = false;
+	}
+
+	function confirmConvertToUntyped() {
+		values.typeId = '';
+		values.subtypeId = '';
+		values.properties = {};
+		delete errors.typeId;
+		delete errors.subtypeId;
+		delete errors.properties;
+		for (const key of Object.keys(errors)) {
+			if (key.startsWith('property.')) delete errors[key];
+		}
+		convertModalOpen = false;
+		onTypeChange?.();
 	}
 
 	function updateAlias(index: number, value: string) {
@@ -176,10 +218,6 @@
 
 	function setPropertyValue(key: string, value: string) {
 		values.properties[key] = value;
-	}
-
-	function setCoverRotation(value: string) {
-		values.coverRotation = normalizeCoverRotation(Number(value));
 	}
 
 	function clearBlockErrors() {
@@ -287,7 +325,7 @@
 
 			<div>
 				<label for="card-type" class="block text-xs font-medium text-muted-foreground">
-					Card type<span class="text-danger" aria-hidden="true"> *</span>
+					Card type
 				</label>
 				<select
 					id="card-type"
@@ -296,9 +334,13 @@
 					value={values.typeId}
 					onchange={handleTypeChange}
 					aria-invalid={errors.typeId ? 'true' : undefined}
-					aria-describedby={describedBy(errors.typeId && 'card-type-error')}
+					aria-describedby={describedBy(
+						selectedType?.status === 'archived' && 'card-type-archived-hint',
+						!values.typeId && 'card-untyped-hint',
+						errors.typeId && 'card-type-error'
+					)}
 				>
-					<option value="">Select a Card type</option>
+					<option value="">No type</option>
 					{#each typeChoices as type (type.id)}
 						<option value={type.id} disabled={type.status === 'archived'}>
 							{type.name}{type.status === 'archived' ? ' (archived)' : ''}
@@ -316,43 +358,52 @@
 				{/if}
 			</div>
 
-			<div>
-				<label for="card-subtype" class="block text-xs font-medium text-muted-foreground">
-					Subtype
-				</label>
-				<select
-					id="card-subtype"
-					class="rs-control mt-1 w-full px-3 py-2 text-sm"
-					disabled={disabled || subtypeLocked || subtypeChoices.length === 0}
-					value={values.subtypeId}
-					onchange={(event) => (values.subtypeId = event.currentTarget.value)}
-					aria-invalid={errors.subtypeId ? 'true' : undefined}
-					aria-describedby={describedBy(
-						subtypeLocked && 'card-subtype-locked-hint',
-						!subtypeLocked && currentSubtypeArchived && 'card-subtype-archived-hint',
-						errors.subtypeId && 'card-subtype-error'
-					)}
-				>
-					<option value="">No subtype</option>
-					{#each subtypeChoices as subtype (subtype.id)}
-						<option value={subtype.id} disabled={subtype.status === 'archived'}>
-							{subtype.name}{subtype.status === 'archived' ? ' (archived)' : ''}
-						</option>
-					{/each}
-				</select>
-				{#if subtypeLocked}
-					<p id="card-subtype-locked-hint" class="mt-1 text-xs text-muted-foreground">
-						The subtype cannot change while this Card retains an archived type.
+			{#if !values.typeId}
+				<div>
+					<p id="card-untyped-hint" class="mt-1 text-xs text-muted-foreground">
+						This Card is untyped: it has no subtype and no typed properties. Name, aliases, cover
+						image, parent document, and content blocks are still supported.
 					</p>
-				{:else if currentSubtypeArchived}
-					<p id="card-subtype-archived-hint" class="mt-1 text-xs text-muted-foreground">
-						This archived subtype is retained unless you choose an active subtype.
-					</p>
-				{/if}
-				{#if errors.subtypeId}
-					<p id="card-subtype-error" class="mt-1 text-xs text-danger">{errors.subtypeId}</p>
-				{/if}
-			</div>
+				</div>
+			{:else}
+				<div>
+					<label for="card-subtype" class="block text-xs font-medium text-muted-foreground">
+						Subtype
+					</label>
+					<select
+						id="card-subtype"
+						class="rs-control mt-1 w-full px-3 py-2 text-sm"
+						disabled={disabled || subtypeLocked || subtypeChoices.length === 0}
+						value={values.subtypeId}
+						onchange={(event) => (values.subtypeId = event.currentTarget.value)}
+						aria-invalid={errors.subtypeId ? 'true' : undefined}
+						aria-describedby={describedBy(
+							subtypeLocked && 'card-subtype-locked-hint',
+							!subtypeLocked && currentSubtypeArchived && 'card-subtype-archived-hint',
+							errors.subtypeId && 'card-subtype-error'
+						)}
+					>
+						<option value="">No subtype</option>
+						{#each subtypeChoices as subtype (subtype.id)}
+							<option value={subtype.id} disabled={subtype.status === 'archived'}>
+								{subtype.name}{subtype.status === 'archived' ? ' (archived)' : ''}
+							</option>
+						{/each}
+					</select>
+					{#if subtypeLocked}
+						<p id="card-subtype-locked-hint" class="mt-1 text-xs text-muted-foreground">
+							The subtype cannot change while this Card retains an archived type.
+						</p>
+					{:else if currentSubtypeArchived}
+						<p id="card-subtype-archived-hint" class="mt-1 text-xs text-muted-foreground">
+							This archived subtype is retained unless you choose an active subtype.
+						</p>
+					{/if}
+					{#if errors.subtypeId}
+						<p id="card-subtype-error" class="mt-1 text-xs text-danger">{errors.subtypeId}</p>
+					{/if}
+				</div>
+			{/if}
 
 			<div class="sm:col-span-2">
 				<label for="card-parent-document" class="block text-xs font-medium text-muted-foreground">
@@ -441,167 +492,11 @@
 		<div>
 			<h2 id="card-cover-heading" class="text-base font-semibold text-foreground">Cover image</h2>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Reference an existing media asset in this World and optionally store normalized crop and
-				rotation metadata. Binary media is not stored on the Card.
+				Choose an image from this World's media library or upload a new one, then optionally store
+				normalized crop and rotation metadata. Binary media is not stored on the Card.
 			</p>
 		</div>
-		{#if errors.coverImage}
-			<p class="text-xs text-danger">{errors.coverImage}</p>
-		{/if}
-		<div class="grid gap-4 sm:grid-cols-2">
-			<div>
-				<label for="card-cover-media" class="block text-xs font-medium text-muted-foreground">
-					Cover media ID
-				</label>
-				<input
-					id="card-cover-media"
-					type="text"
-					class="rs-control mt-1 w-full px-3 py-2 font-mono text-sm"
-					placeholder="Media asset UUID"
-					{disabled}
-					value={values.coverMediaId}
-					oninput={(event) => (values.coverMediaId = event.currentTarget.value)}
-					aria-invalid={errors.coverMediaId ? 'true' : undefined}
-					aria-describedby={describedBy(errors.coverMediaId && 'card-cover-media-error')}
-				/>
-				{#if errors.coverMediaId}
-					<p id="card-cover-media-error" class="mt-1 text-xs text-danger">
-						{errors.coverMediaId}
-					</p>
-				{/if}
-			</div>
-			<div>
-				<label for="card-cover-rotation" class="block text-xs font-medium text-muted-foreground">
-					Cover rotation
-				</label>
-				<select
-					id="card-cover-rotation"
-					class="rs-control mt-1 w-full px-3 py-2 text-sm"
-					{disabled}
-					value={values.coverRotation}
-					onchange={(event) => setCoverRotation(event.currentTarget.value)}
-					aria-invalid={errors.coverRotation ? 'true' : undefined}
-					aria-describedby={describedBy(errors.coverRotation && 'card-cover-rotation-error')}
-				>
-					{#each rotations as rotation (rotation)}
-						<option value={rotation}>{rotation}°</option>
-					{/each}
-				</select>
-				{#if errors.coverRotation}
-					<p id="card-cover-rotation-error" class="mt-1 text-xs text-danger">
-						{errors.coverRotation}
-					</p>
-				{/if}
-			</div>
-		</div>
-		<div>
-			<label class="inline-flex items-center gap-2 text-sm text-foreground">
-				<input
-					type="checkbox"
-					class="h-4 w-4 rounded border-border"
-					{disabled}
-					checked={values.coverCropEnabled}
-					onchange={(event) => (values.coverCropEnabled = event.currentTarget.checked)}
-				/>
-				Add crop metadata
-			</label>
-			<p class="mt-1 text-xs text-subtle">
-				Crop coordinates are normalized from 0 to 1. Width and height must be greater than 0 and
-				must fit inside the image bounds.
-			</p>
-		</div>
-		{#if values.coverCropEnabled}
-			<div class="grid gap-4 sm:grid-cols-4">
-				<div>
-					<label for="card-crop-x" class="block text-xs font-medium text-muted-foreground">
-						Crop X
-					</label>
-					<input
-						id="card-crop-x"
-						type="number"
-						step="any"
-						min="0"
-						max="1"
-						class="rs-control mt-1 w-full px-3 py-2 text-sm"
-						{disabled}
-						value={values.coverCropX}
-						oninput={(event) => (values.coverCropX = event.currentTarget.value)}
-						aria-invalid={errors.coverCropX ? 'true' : undefined}
-						aria-describedby={describedBy(errors.coverCropX && 'card-crop-x-error')}
-					/>
-					{#if errors.coverCropX}
-						<p id="card-crop-x-error" class="mt-1 text-xs text-danger">{errors.coverCropX}</p>
-					{/if}
-				</div>
-				<div>
-					<label for="card-crop-y" class="block text-xs font-medium text-muted-foreground">
-						Crop Y
-					</label>
-					<input
-						id="card-crop-y"
-						type="number"
-						step="any"
-						min="0"
-						max="1"
-						class="rs-control mt-1 w-full px-3 py-2 text-sm"
-						{disabled}
-						value={values.coverCropY}
-						oninput={(event) => (values.coverCropY = event.currentTarget.value)}
-						aria-invalid={errors.coverCropY ? 'true' : undefined}
-						aria-describedby={describedBy(errors.coverCropY && 'card-crop-y-error')}
-					/>
-					{#if errors.coverCropY}
-						<p id="card-crop-y-error" class="mt-1 text-xs text-danger">{errors.coverCropY}</p>
-					{/if}
-				</div>
-				<div>
-					<label for="card-crop-width" class="block text-xs font-medium text-muted-foreground">
-						Crop width
-					</label>
-					<input
-						id="card-crop-width"
-						type="number"
-						step="any"
-						min="0"
-						max="1"
-						class="rs-control mt-1 w-full px-3 py-2 text-sm"
-						{disabled}
-						value={values.coverCropWidth}
-						oninput={(event) => (values.coverCropWidth = event.currentTarget.value)}
-						aria-invalid={errors.coverCropWidth ? 'true' : undefined}
-						aria-describedby={describedBy(errors.coverCropWidth && 'card-crop-width-error')}
-					/>
-					{#if errors.coverCropWidth}
-						<p id="card-crop-width-error" class="mt-1 text-xs text-danger">
-							{errors.coverCropWidth}
-						</p>
-					{/if}
-				</div>
-				<div>
-					<label for="card-crop-height" class="block text-xs font-medium text-muted-foreground">
-						Crop height
-					</label>
-					<input
-						id="card-crop-height"
-						type="number"
-						step="any"
-						min="0"
-						max="1"
-						class="rs-control mt-1 w-full px-3 py-2 text-sm"
-						{disabled}
-						value={values.coverCropHeight}
-						oninput={(event) => (values.coverCropHeight = event.currentTarget.value)}
-						aria-invalid={errors.coverCropHeight ? 'true' : undefined}
-						aria-describedby={describedBy(errors.coverCropHeight && 'card-crop-height-error')}
-					/>
-					{#if errors.coverCropHeight}
-						<p id="card-crop-height-error" class="mt-1 text-xs text-danger">
-							{errors.coverCropHeight}
-						</p>
-					{/if}
-				</div>
-			</div>
-		{/if}
+		<CoverImagePicker bind:values bind:errors {worldId} {disabled} />
 	</section>
 
 	<section class="rs-panel space-y-4 p-5" aria-labelledby="card-properties-heading">
@@ -613,14 +508,19 @@
 				Values are validated against the selected Card type's property definitions.
 			</p>
 		</div>
-		{#if !selectedType}
+		{#if errors.properties}
+			<p class="text-xs text-danger">{errors.properties}</p>
+		{/if}
+		{#if !selectedType && !values.typeId}
+			<p class="text-sm text-muted-foreground">
+				Untyped Cards do not store typed properties. Select a Card type to load its typed
+				properties.
+			</p>
+		{:else if !selectedType}
 			<p class="text-sm text-muted-foreground">Select a Card type to load its typed properties.</p>
 		{:else if definitions.length === 0}
 			<p class="text-sm text-muted-foreground">This Card type has no custom properties.</p>
 		{:else}
-			{#if errors.properties}
-				<p class="text-xs text-danger">{errors.properties}</p>
-			{/if}
 			<div class="grid gap-4 sm:grid-cols-2">
 				{#each definitions as definition, index (definition.key)}
 					{@const fieldId = `card-property-${index}`}
@@ -828,4 +728,33 @@
 			{/if}
 		{/if}
 	</section>
+
+	<Modal
+		id="convert-card-untyped"
+		open={convertModalOpen}
+		title="Convert to untyped Card"
+		description="Converting removes the subtype and clears all typed property values. Name, aliases, cover image, parent document, and content blocks are kept."
+		onclose={cancelConvertToUntyped}
+	>
+		<p class="text-sm text-muted-foreground">
+			This change cannot be undone after you save. Select No type only if you want to remove the
+			Card type, subtype, and all typed property values from this Card.
+		</p>
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+				onclick={cancelConvertToUntyped}
+			>
+				Cancel
+			</button>
+			<button
+				type="button"
+				class="text-danger-foreground inline-flex min-h-9 items-center justify-center rounded-md bg-danger px-3.5 py-2 text-sm font-medium hover:bg-danger/90"
+				onclick={confirmConvertToUntyped}
+			>
+				Convert to untyped
+			</button>
+		{/snippet}
+	</Modal>
 </div>

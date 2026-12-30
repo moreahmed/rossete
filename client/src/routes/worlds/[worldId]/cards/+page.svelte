@@ -72,14 +72,15 @@
 		};
 	}
 
-	function typeName(typeId: string): string {
+	function typeName(typeId: string | null): string {
+		if (!typeId) return 'Untyped';
 		const type = cardTypes.find((entry) => entry.id === typeId);
 		if (!type) return 'Card type unavailable';
 		return type.status === 'archived' ? `${type.name} (archived)` : type.name;
 	}
 
-	function subtypeName(typeId: string, subtypeId: string | null | undefined): string | null {
-		if (!subtypeId) return null;
+	function subtypeName(typeId: string | null, subtypeId: string | null | undefined): string | null {
+		if (!typeId || !subtypeId) return null;
 		const type = cardTypes.find((entry) => entry.id === typeId);
 		const subtype = type?.subtypes.find((entry) => entry.id === subtypeId);
 		if (!subtype) return null;
@@ -89,6 +90,7 @@
 	async function ensureReferencedCardTypes(seq: number, items: Card[]) {
 		const needed: string[] = [];
 		for (const card of items) {
+			if (!card.typeId) continue;
 			const listed = cardTypes.find((entry) => entry.id === card.typeId);
 			if (
 				!listed ||
@@ -292,8 +294,8 @@
 			<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">Cards</h1>
 			<p class="mt-2 text-sm leading-6 text-muted-foreground">
 				{world
-					? `View and organize typed Cards in ${world.name}. Search names and aliases, filter by Card type or parent document, and page through the active collection.`
-					: 'View and organize typed Cards in this World.'}
+					? `View and organize typed and untyped Cards in ${world.name}. Search names and aliases, filter by Card type or parent document, and page through the active collection.`
+					: 'View and organize typed and untyped Cards in this World.'}
 			</p>
 		</div>
 		{#if !setupError}

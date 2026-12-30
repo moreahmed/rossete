@@ -139,8 +139,16 @@ export function cardTypeEditDraftKey(worldId: string, typeId: string): string {
 	return `card-types:${worldId}:type:${typeId}`;
 }
 
-export function cardTemplateCreateDraftKey(worldId: string, typeId: string): string {
-	return `card-templates:${worldId}:create:${typeId}`;
+export function cardTemplateCreateDraftKey(worldId: string, typeId: string | null = null): string {
+	const scope = typeId?.trim() || 'untyped';
+	return `card-templates:${worldId}:create:${scope}`;
+}
+
+export function cardTemplateSystemDuplicateDraftKey(
+	worldId: string,
+	systemTemplateId: string
+): string {
+	return `card-templates:${worldId}:system-duplicate:${systemTemplateId}`;
 }
 
 export function cardTemplateEditDraftKey(worldId: string, templateId: string): string {

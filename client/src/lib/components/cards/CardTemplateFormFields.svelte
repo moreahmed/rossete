@@ -17,7 +17,8 @@
 	interface Props {
 		values: CardTemplateFormValues;
 		errors: Record<string, string>;
-		cardType: CardType;
+		cardType: CardType | null;
+		cardTypes: CardType[];
 		worldId: string;
 		disabled?: boolean;
 		originalTemplate?: CardTemplate | null;
@@ -27,13 +28,31 @@
 		values = $bindable(),
 		errors = $bindable({}),
 		cardType,
+		cardTypes,
 		worldId,
 		disabled = false,
 		originalTemplate = null
 	}: Props = $props();
 
-	let definitions = $derived(cardType.propertyDefinitions ?? []);
+	let untyped = $derived(values.typeId.trim() === '');
+	let definitions = $derived(
+		cardType && values.typeId && cardType.id === values.typeId
+			? (cardType.propertyDefinitions ?? [])
+			: []
+	);
+	let typeChoices = $derived.by(() => {
+		const choices: CardType[] = [];
+		for (const type of cardTypes) {
+			if (choices.some((entry) => entry.id === type.id)) continue;
+			choices.push(type);
+		}
+		if (cardType && !choices.some((entry) => entry.id === cardType.id)) {
+			choices.push(cardType);
+		}
+		return choices;
+	});
 	let subtypeChoices = $derived.by(() => {
+		if (!cardType) return [];
 		const active = cardType.subtypes.filter((subtype) => subtype.status !== 'archived');
 		const current = cardType.subtypes.find(
 			(subtype) => subtype.id === values.subtypeId && subtype.status === 'archived'
@@ -104,6 +123,30 @@
 
 	function setPropertyValue(key: string, value: string) {
 		values.properties[key] = value;
+	}
+
+	function handleTypeChange(nextTypeId: string) {
+		values.typeId = nextTypeId;
+		delete errors.typeId;
+		if (!nextTypeId) {
+			values.subtypeId = '';
+			values.properties = {};
+			delete errors.subtypeId;
+			delete errors.properties;
+			for (const key of Object.keys(errors)) {
+				if (key.startsWith('property.')) delete errors[key];
+			}
+			return;
+		}
+		const nextType = typeChoices.find((type) => type.id === nextTypeId) ?? null;
+		const subtypeExists = Boolean(
+			values.subtypeId && nextType?.subtypes.some((subtype) => subtype.id === values.subtypeId)
+		);
+		if (!subtypeExists) {
+			const hadSubtype = values.subtypeId !== '';
+			values.subtypeId = '';
+			if (hadSubtype || errors.subtypeId) delete errors.subtypeId;
+		}
 	}
 
 	function clearBlockErrors() {
@@ -212,47 +255,98 @@
 			</div>
 
 			<div>
-				<label for="card-template-subtype" class="block text-xs font-medium text-muted-foreground">
-					Default subtype
+				<label for="card-template-type" class="block text-xs font-medium text-muted-foreground">
+					Card type
 				</label>
 				<select
-					id="card-template-subtype"
+					id="card-template-type"
 					class="rs-control mt-1 w-full px-3 py-2 text-sm"
-					{disabled}
-					value={values.subtypeId}
-					onchange={(event) => (values.subtypeId = event.currentTarget.value)}
-					aria-invalid={errors.subtypeId ? 'true' : undefined}
+					disabled={disabled || Boolean(originalTemplate)}
+					value={values.typeId}
+					onchange={(event) => handleTypeChange(event.currentTarget.value)}
+					aria-invalid={errors.typeId ? 'true' : undefined}
 					aria-describedby={describedBy(
-						'subtype-hint',
-						errors.subtypeId && 'card-template-subtype-error'
+						originalTemplate && 'card-template-type-hint',
+						errors.typeId && 'card-template-type-error'
 					)}
 				>
-					<option value="">No subtype</option>
-					{#each subtypeChoices as subtype (subtype.id)}
+					<option value="">No type</option>
+					{#each typeChoices as type (type.id)}
 						<option
-							value={subtype.id}
-							disabled={subtype.status === 'archived' && subtype.id !== originalTemplate?.subtypeId}
+							value={type.id}
+							disabled={type.status === 'archived' && type.id !== originalTemplate?.typeId}
 						>
-							{subtype.name}{subtype.status === 'archived' ? ' (archived)' : ''}
+							{type.name}{type.status === 'archived' ? ' (archived)' : ''}
 						</option>
 					{/each}
 				</select>
-				{#if subtypeChoices.length === 0}
-					<p id="subtype-hint" class="mt-1 text-xs text-muted-foreground">
-						This Card type has no active subtypes yet. The template can still be saved without a
-						default subtype.
+				{#if originalTemplate}
+					<p id="card-template-type-hint" class="mt-1 text-xs text-muted-foreground">
+						The Card type cannot be changed after the template is created.
 					</p>
 				{/if}
-				{#if errors.subtypeId}
-					<p id="card-template-subtype-error" class="mt-1 text-xs text-danger">
-						{errors.subtypeId}
+				{#if errors.typeId}
+					<p id="card-template-type-error" class="mt-1 text-xs text-danger">
+						{errors.typeId}
 					</p>
 				{/if}
 			</div>
+
+			{#if untyped}
+				<div>
+					<p class="text-xs font-medium text-muted-foreground">Default subtype</p>
+					<p class="mt-1 text-sm text-muted-foreground">Untyped templates have no subtype.</p>
+					{#if errors.subtypeId}
+						<p id="card-template-subtype-error" class="mt-1 text-xs text-danger">
+							{errors.subtypeId}
+						</p>
+					{/if}
+				</div>
+			{:else}
+				<div>
+					<label
+						for="card-template-subtype"
+						class="block text-xs font-medium text-muted-foreground"
+					>
+						Default subtype
+					</label>
+					<select
+						id="card-template-subtype"
+						class="rs-control mt-1 w-full px-3 py-2 text-sm"
+						{disabled}
+						value={values.subtypeId}
+						onchange={(event) => (values.subtypeId = event.currentTarget.value)}
+						aria-invalid={errors.subtypeId ? 'true' : undefined}
+						aria-describedby={describedBy(
+							'subtype-hint',
+							errors.subtypeId && 'card-template-subtype-error'
+						)}
+					>
+						<option value="">No subtype</option>
+						{#each subtypeChoices as subtype (subtype.id)}
+							<option
+								value={subtype.id}
+								disabled={subtype.status === 'archived' &&
+									subtype.id !== originalTemplate?.subtypeId}
+							>
+								{subtype.name}{subtype.status === 'archived' ? ' (archived)' : ''}
+							</option>
+						{/each}
+					</select>
+					{#if subtypeChoices.length === 0}
+						<p id="subtype-hint" class="mt-1 text-xs text-muted-foreground">
+							This Card type has no active subtypes yet. The template can still be saved without a
+							default subtype.
+						</p>
+					{/if}
+					{#if errors.subtypeId}
+						<p id="card-template-subtype-error" class="mt-1 text-xs text-danger">
+							{errors.subtypeId}
+						</p>
+					{/if}
+				</div>
+			{/if}
 		</div>
-		{#if errors.typeId}
-			<p class="text-xs text-danger">{errors.typeId}</p>
-		{/if}
 	</section>
 
 	<section class="rs-panel space-y-4 p-5" aria-labelledby="card-template-properties-heading">
@@ -261,13 +355,21 @@
 				Property values
 			</h2>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Values are validated against the {cardType.name} Card type's property definitions.
+				{#if untyped}
+					Property values apply only to typed Card templates.
+				{:else}
+					Values are validated against the {cardType?.name ?? 'selected'} Card type's property definitions.
+				{/if}
 			</p>
 		</div>
 		{#if errors.propertyValues}
 			<p class="text-xs text-danger">{errors.propertyValues}</p>
 		{/if}
-		{#if definitions.length === 0}
+		{#if untyped}
+			<p class="text-sm text-muted-foreground">
+				Untyped templates do not store typed property values.
+			</p>
+		{:else if definitions.length === 0}
 			<p class="text-sm text-muted-foreground">This Card type has no custom properties.</p>
 		{:else}
 			<div class="grid gap-4 sm:grid-cols-2">

@@ -111,7 +111,7 @@ export function cardToForm(card: Card): CardFormValues {
 	return {
 		name: card.name,
 		aliases: card.aliases.length > 0 ? [...card.aliases] : [''],
-		typeId: card.typeId,
+		typeId: card.typeId ?? '',
 		subtypeId: card.subtypeId ?? '',
 		parentDocumentId: card.parentDocumentId ?? '',
 		coverMediaId: cover?.mediaId ?? '',
@@ -206,18 +206,24 @@ export function validateCardForm(
 	else if (name.length > 200) errors.name = 'Card name must be 200 characters or fewer.';
 
 	const typeId = values.typeId.trim();
-	const retainedType = mode === 'edit' && Boolean(originalCard) && originalCard?.typeId === typeId;
-	if (!typeId) errors.typeId = 'Choose a Card type.';
-	else if (!cardType) {
-		errors.typeId = retainedType
-			? 'The retained Card type definition is unavailable.'
-			: 'Choose an active Card type.';
-	} else if (cardType.status === 'archived' && !retainedType) {
-		errors.typeId = 'Choose an active Card type.';
+	const retainedType =
+		mode === 'edit' && Boolean(originalCard) && (originalCard?.typeId ?? '') === typeId;
+	if (typeId) {
+		if (!cardType) {
+			errors.typeId = retainedType
+				? 'The retained Card type definition is unavailable.'
+				: 'Choose an active Card type.';
+		} else if (cardType.status === 'archived' && !retainedType) {
+			errors.typeId = 'Choose an active Card type.';
+		}
 	}
 
 	const subtypeId = values.subtypeId.trim();
-	if (subtypeId) {
+	if (!typeId) {
+		if (subtypeId) {
+			errors.subtypeId = 'Untyped Cards cannot have a subtype.';
+		}
+	} else if (subtypeId) {
 		if (!cardType) {
 			errors.subtypeId = 'Choose a subtype belonging to the selected Card type.';
 		} else {
@@ -270,10 +276,10 @@ export function validateCardForm(
 
 	const coverMediaId = values.coverMediaId.trim();
 	if (coverMediaId && !isUuid(coverMediaId)) {
-		errors.coverMediaId = 'Enter a valid cover media UUID.';
+		errors.coverMediaId = 'Choose a valid cover image.';
 	}
 	if (!coverMediaId && values.coverCropEnabled) {
-		errors.coverMediaId = 'Enter a cover media ID before setting crop metadata.';
+		errors.coverMediaId = 'Choose a cover image before setting crop metadata.';
 	}
 	if (values.coverCropEnabled) {
 		const parseCrop = (
@@ -307,7 +313,7 @@ export function validateCardForm(
 		}
 	}
 
-	const definitions = cardType?.propertyDefinitions ?? [];
+	const definitions = typeId ? (cardType?.propertyDefinitions ?? []) : [];
 	for (const definition of definitions) {
 		const field = `property.${definition.key}`;
 		const raw = (values.properties[definition.key] ?? '').trim();
@@ -430,19 +436,20 @@ export function formProperties(
 
 export function buildCreateCardInput(
 	values: CardFormValues,
-	cardType: CardType
+	cardType: CardType | null
 ): CreateCardRequest {
-	const definitions = cardType.propertyDefinitions ?? [];
+	const selectedType = cardType && values.typeId.trim() ? cardType : null;
+	const definitions = selectedType?.propertyDefinitions ?? [];
 	const parentDocumentId = values.parentDocumentId.trim();
-	const subtypeId = values.subtypeId.trim();
+	const subtypeId = selectedType ? values.subtypeId.trim() : '';
 	return {
 		name: values.name.trim(),
 		aliases: cleanAliases(values),
-		typeId: values.typeId.trim(),
+		typeId: selectedType?.id ?? null,
 		subtypeId: subtypeId || null,
 		parentDocumentId: parentDocumentId || null,
 		coverImage: buildCoverImage(values),
-		properties: formProperties(values, definitions),
+		properties: selectedType ? formProperties(values, definitions) : {},
 		contentBlocks: values.contentBlocks.map((block) => ({
 			id: block.id,
 			type: block.type,
@@ -454,7 +461,7 @@ export function buildCreateCardInput(
 export function buildUpdateCardPatch(
 	values: CardFormValues,
 	card: Card,
-	selectedType: CardType
+	selectedType: CardType | null
 ): UpdateCardRequest {
 	const patch: UpdateCardRequest = {};
 
@@ -466,11 +473,17 @@ export function buildUpdateCardPatch(
 		patch.aliases = aliases;
 	}
 
-	const typeChanged = values.typeId.trim() !== card.typeId;
-	if (typeChanged) patch.typeId = values.typeId.trim();
+	const currentTypeId = card.typeId ?? null;
+	const nextTypeId = values.typeId.trim() || null;
+	const typeChanged = nextTypeId !== currentTypeId;
+	const convertedToUntyped = currentTypeId !== null && nextTypeId === null;
+	if (typeChanged) patch.typeId = nextTypeId;
 
-	const subtypeId = values.subtypeId.trim() || null;
-	if (typeChanged || subtypeId !== (card.subtypeId ?? null)) {
+	const activeType = nextTypeId && selectedType?.id === nextTypeId ? selectedType : null;
+	const subtypeId = activeType ? values.subtypeId.trim() || null : null;
+	if (convertedToUntyped) {
+		patch.subtypeId = null;
+	} else if (typeChanged || subtypeId !== (card.subtypeId ?? null)) {
 		patch.subtypeId = subtypeId;
 	}
 
@@ -484,10 +497,21 @@ export function buildUpdateCardPatch(
 		patch.coverImage = coverImage;
 	}
 
-	const definitions = selectedType.propertyDefinitions ?? [];
-	const nextProperties = formProperties(values, definitions, card, !typeChanged);
-	if (stableStringify(nextProperties) !== stableStringify(card.properties ?? {})) {
-		patch.properties = nextProperties;
+	if (convertedToUntyped) {
+		// Typed -> untyped is an explicit destructive schema transition. Clear
+		// all typed properties atomically with the type/subtype nulls.
+		patch.properties = {};
+	} else if (nextTypeId === null) {
+		const nextProperties: Record<string, CardPropertyValue> = {};
+		if (stableStringify(nextProperties) !== stableStringify(card.properties ?? {})) {
+			patch.properties = nextProperties;
+		}
+	} else {
+		const definitions = activeType?.propertyDefinitions ?? [];
+		const nextProperties = formProperties(values, definitions, card, !typeChanged);
+		if (stableStringify(nextProperties) !== stableStringify(card.properties ?? {})) {
+			patch.properties = nextProperties;
+		}
 	}
 
 	return patch;

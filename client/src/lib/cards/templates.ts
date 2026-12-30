@@ -7,6 +7,7 @@ import type {
 	ContentBlock,
 	CreateCardTemplateRequest,
 	FieldError,
+	SystemCardTemplate,
 	UpdateCardTemplateRequest
 } from '#lib/api/cards.ts';
 import { validateContentBlocks } from '#lib/cards/form.ts';
@@ -17,14 +18,23 @@ const DATETIME_PATTERN =
 
 export interface CardTemplateFormValues {
 	name: string;
+	typeId: string;
 	subtypeId: string;
 	properties: Record<string, string>;
 	contentBlocks: ContentBlock[];
 }
 
+export type CardTemplateSelection =
+	{ source: 'world'; template: CardTemplate } | { source: 'system'; template: SystemCardTemplate };
+
+export function cardTemplateSelectionKey(selection: CardTemplateSelection): string {
+	return selection.source === 'system' ? `system:${selection.template.id}` : selection.template.id;
+}
+
 export function emptyCardTemplateForm(): CardTemplateFormValues {
 	return {
 		name: '',
+		typeId: '',
 		subtypeId: '',
 		properties: {},
 		contentBlocks: []
@@ -47,15 +57,19 @@ export function cardTemplateToForm(
 	template: CardTemplate,
 	cardType?: CardType | null
 ): CardTemplateFormValues {
+	const typeId = template.typeId ?? '';
 	const properties: Record<string, string> = {};
-	for (const definition of cardType?.propertyDefinitions ?? []) {
-		properties[definition.key] = '';
-	}
-	for (const [key, value] of Object.entries(template.propertyValues ?? {})) {
-		properties[key] = templatePropertyValueToForm(value);
+	if (typeId) {
+		for (const definition of cardType?.propertyDefinitions ?? []) {
+			properties[definition.key] = '';
+		}
+		for (const [key, value] of Object.entries(template.propertyValues ?? {})) {
+			properties[key] = templatePropertyValueToForm(value);
+		}
 	}
 	return {
 		name: template.name,
+		typeId,
 		subtypeId: template.subtypeId ?? '',
 		properties,
 		contentBlocks: (template.contentBlocks ?? []).map((block) => ({
@@ -74,12 +88,16 @@ export function cloneContentBlocks(blocks: ContentBlock[]): ContentBlock[] {
 	}));
 }
 
-export function normalizeCardTemplateForm(raw: unknown): CardTemplateFormValues {
+export function normalizeCardTemplateForm(
+	raw: unknown,
+	fallbackTypeId = ''
+): CardTemplateFormValues {
 	const base = emptyCardTemplateForm();
 	if (!raw || typeof raw !== 'object') return base;
 	const record = raw as Partial<CardTemplateFormValues>;
+	const typeId = typeof record.typeId === 'string' ? record.typeId : fallbackTypeId;
 	const properties: Record<string, string> = {};
-	if (record.properties && typeof record.properties === 'object') {
+	if (typeId && record.properties && typeof record.properties === 'object') {
 		for (const [key, value] of Object.entries(record.properties)) {
 			properties[key] = typeof value === 'string' ? value : templatePropertyValueToForm(value);
 		}
@@ -101,7 +119,8 @@ export function normalizeCardTemplateForm(raw: unknown): CardTemplateFormValues 
 		: [];
 	return {
 		name: typeof record.name === 'string' ? record.name : '',
-		subtypeId: typeof record.subtypeId === 'string' ? record.subtypeId : '',
+		typeId,
+		subtypeId: typeId && typeof record.subtypeId === 'string' ? record.subtypeId : '',
 		properties,
 		contentBlocks
 	};
@@ -109,6 +128,7 @@ export function normalizeCardTemplateForm(raw: unknown): CardTemplateFormValues 
 
 export function isCardTemplateFormPristine(values: CardTemplateFormValues): boolean {
 	if (values.name.trim()) return false;
+	if (values.typeId.trim()) return false;
 	if (values.subtypeId.trim()) return false;
 	if (Object.values(values.properties).some((value) => value.trim())) return false;
 	return values.contentBlocks.length === 0;
@@ -125,23 +145,43 @@ export function validateCardTemplateForm(
 	if (!name) errors.name = 'Template name is required.';
 	else if (name.length > 120) errors.name = 'Template name must be 120 characters or fewer.';
 
+	const typeId = values.typeId.trim();
+	const retainedType = Boolean(originalTemplate) && (originalTemplate?.typeId ?? '') === typeId;
+	if (typeId) {
+		if (!cardType || cardType.id !== typeId) {
+			errors.typeId = retainedType
+				? 'The retained Card type definition is unavailable.'
+				: 'Choose an active Card type.';
+		} else if (cardType.status === 'archived' && !retainedType) {
+			errors.typeId = 'Choose an active Card type.';
+		}
+	}
+
 	const subtypeId = values.subtypeId.trim();
-	if (subtypeId) {
-		const subtype = cardType?.subtypes.find((entry) => entry.id === subtypeId) ?? null;
-		if (!cardType || !subtype) {
+	const selectedType = typeId ? cardType : null;
+	if (!typeId) {
+		if (subtypeId) {
+			errors.subtypeId = 'Untyped Card templates cannot have a subtype.';
+		}
+	} else if (subtypeId) {
+		const subtype = selectedType?.subtypes.find((entry) => entry.id === subtypeId) ?? null;
+		if (!selectedType || !subtype) {
 			errors.subtypeId = 'Choose a subtype belonging to the selected Card type.';
 		} else {
 			const retainedArchived =
 				Boolean(originalTemplate) &&
-				originalTemplate?.typeId === cardType.id &&
+				originalTemplate?.typeId === selectedType.id &&
 				(originalTemplate?.subtypeId ?? '') === subtypeId;
-			if (!retainedArchived && (cardType.status === 'archived' || subtype.status === 'archived')) {
+			if (
+				!retainedArchived &&
+				(selectedType.status === 'archived' || subtype.status === 'archived')
+			) {
 				errors.subtypeId = 'Subtype must be an active subtype of the selected Card type.';
 			}
 		}
 	}
 
-	const definitions = cardType?.propertyDefinitions ?? [];
+	const definitions = selectedType?.propertyDefinitions ?? [];
 	for (const definition of definitions) {
 		const field = `property.${definition.key}`;
 		const raw = (values.properties[definition.key] ?? '').trim();
@@ -220,32 +260,50 @@ export function templateFormProperties(
 
 export function buildCreateCardTemplateRequest(
 	values: CardTemplateFormValues,
-	cardType: CardType
+	cardType: CardType | null
 ): CreateCardTemplateRequest {
-	const subtypeId = values.subtypeId.trim();
+	const requestedTypeId = values.typeId.trim();
+	const selectedType = requestedTypeId && cardType?.id === requestedTypeId ? cardType : null;
+	const subtypeId = selectedType ? values.subtypeId.trim() : '';
 	return {
 		name: values.name.trim(),
-		typeId: cardType.id,
+		typeId: selectedType?.id ?? null,
 		subtypeId: subtypeId || null,
-		propertyValues: templateFormProperties(values, cardType.propertyDefinitions ?? []),
+		propertyValues: selectedType
+			? templateFormProperties(values, selectedType.propertyDefinitions ?? [])
+			: {},
 		contentBlocks: cloneContentBlocks(values.contentBlocks)
+	};
+}
+
+export function buildDuplicateSystemCardTemplateRequest(
+	systemTemplate: SystemCardTemplate,
+	name: string
+): CreateCardTemplateRequest {
+	return {
+		name: name.trim(),
+		sourceSystemTemplateId: systemTemplate.id,
+		propertyValues: { ...(systemTemplate.propertyValues ?? {}) },
+		contentBlocks: cloneContentBlocks(systemTemplate.contentBlocks ?? [])
 	};
 }
 
 export function buildCardTemplatePatch(
 	values: CardTemplateFormValues,
 	original: CardTemplate,
-	cardType: CardType
+	cardType: CardType | null
 ): UpdateCardTemplateRequest {
 	const patch: UpdateCardTemplateRequest = {};
 
 	const name = values.name.trim();
 	if (name !== original.name) patch.name = name;
 
-	const subtypeId = values.subtypeId.trim() || null;
+	const untyped = !original.typeId;
+	const subtypeId = untyped ? null : values.subtypeId.trim() || null;
 	if (subtypeId !== (original.subtypeId ?? null)) patch.subtypeId = subtypeId;
 
-	const propertyValues = templateFormProperties(values, cardType.propertyDefinitions ?? []);
+	const propertyValues =
+		untyped || !cardType ? {} : templateFormProperties(values, cardType.propertyDefinitions ?? []);
 	if (stableStringify(propertyValues) !== stableStringify(original.propertyValues ?? {})) {
 		patch.propertyValues = propertyValues;
 	}
@@ -288,6 +346,10 @@ export function mapCardTemplateFieldErrors(fieldErrors: FieldError[]): {
 			field === 'subtypeId' ||
 			field === 'status' ||
 			field === 'propertyValues' ||
+			field === 'sourceSystemTemplateId' ||
+			field === 'templateSource' ||
+			field === 'templateSourceSystemTemplateId' ||
+			field === 'templateSourceSystemTemplateVersion' ||
 			field === 'request'
 		) {
 			assign(field, item.message);
@@ -310,7 +372,7 @@ export function mapCardTemplateFieldErrors(fieldErrors: FieldError[]): {
 
 export function duplicateTemplateForm(
 	template: CardTemplate,
-	cardType: CardType
+	cardType: CardType | null
 ): CardTemplateFormValues {
 	const base = cardTemplateToForm(template, cardType);
 	const copyName = `${template.name} (copy)`.slice(0, 120);

@@ -67,9 +67,13 @@
 	let deleteError = $state<string | null>(null);
 	let deleteConflict = $state(false);
 
-	let type = $derived(card ? (cardTypes.find((entry) => entry.id === card?.typeId) ?? null) : null);
+	let type = $derived(
+		card?.typeId ? (cardTypes.find((entry) => entry.id === card?.typeId) ?? null) : null
+	);
 	let subtype = $derived(
-		card?.subtypeId ? (type?.subtypes.find((entry) => entry.id === card?.subtypeId) ?? null) : null
+		card?.typeId && card.subtypeId
+			? (type?.subtypes.find((entry) => entry.id === card?.subtypeId) ?? null)
+			: null
 	);
 	let subtypeName = $derived(subtype?.name ?? null);
 	let typeArchived = $derived(type?.status === 'archived');
@@ -93,6 +97,7 @@
 	let propertyRows = $derived.by(() => {
 		if (!card)
 			return [] as { key: string; label: string; kind: string; value: CardPropertyValue }[];
+		if (!card.typeId) return [];
 		const definitions = type?.propertyDefinitions ?? [];
 		const rows: { key: string; label: string; kind: string; value: CardPropertyValue }[] = [];
 		const seen = new SvelteSet<string>();
@@ -125,13 +130,15 @@
 	}
 
 	async function ensureCardTypeDefinition(id: string, targetCard: Card, seq: number) {
-		const listed = cardTypes.find((entry) => entry.id === targetCard.typeId);
+		if (!targetCard.typeId) return;
+		const typeId = targetCard.typeId;
+		const listed = cardTypes.find((entry) => entry.id === typeId);
 		const missingSubtype =
 			Boolean(targetCard.subtypeId) &&
 			!listed?.subtypes.some((subtype) => subtype.id === targetCard.subtypeId);
 		if (listed && !missingSubtype) return;
 		try {
-			const result = await getCardType(id, targetCard.typeId);
+			const result = await getCardType(id, typeId);
 			if (seq !== requestSeq) return;
 			cardTypes = [
 				...cardTypes.filter((entry) => entry.id !== result.cardType.id),
@@ -416,16 +423,24 @@
 				<p class="text-xs font-semibold tracking-[0.18em] text-primary uppercase">Card</p>
 				<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">{card.name}</h1>
 				<div class="mt-3 flex flex-wrap items-center gap-2">
-					<span
-						class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
-					>
-						{type?.name ?? 'Card type unavailable'}{typeArchived ? ' (archived)' : ''}
-					</span>
-					{#if subtypeName}
+					{#if card.typeId}
 						<span
 							class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
 						>
-							{subtypeName}{subtypeArchived ? ' (archived)' : ''}
+							{type?.name ?? 'Card type unavailable'}{typeArchived ? ' (archived)' : ''}
+						</span>
+						{#if subtypeName}
+							<span
+								class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
+							>
+								{subtypeName}{subtypeArchived ? ' (archived)' : ''}
+							</span>
+						{/if}
+					{:else}
+						<span
+							class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
+						>
+							Untyped
 						</span>
 					{/if}
 					<span
@@ -504,13 +519,23 @@
 						<div>
 							<dt class="text-xs text-muted-foreground">Card type</dt>
 							<dd class="mt-1 text-foreground">
-								{type?.name ?? 'Linked Card type is unavailable'}{typeArchived ? ' (archived)' : ''}
+								{#if card.typeId}
+									{type?.name ?? 'Linked Card type is unavailable'}{typeArchived
+										? ' (archived)'
+										: ''}
+								{:else}
+									Untyped
+								{/if}
 							</dd>
 						</div>
 						<div>
 							<dt class="text-xs text-muted-foreground">Subtype</dt>
 							<dd class="mt-1 text-foreground">
-								{subtypeName ? `${subtypeName}${subtypeArchived ? ' (archived)' : ''}` : '—'}
+								{#if card.typeId}
+									{subtypeName ? `${subtypeName}${subtypeArchived ? ' (archived)' : ''}` : '—'}
+								{:else}
+									—
+								{/if}
 							</dd>
 						</div>
 						<div>
@@ -542,7 +567,11 @@
 					<h2 id="card-properties-detail-heading" class="text-base font-semibold text-foreground">
 						Typed properties
 					</h2>
-					{#if propertyRows.length === 0}
+					{#if !card.typeId}
+						<p class="mt-2 text-sm text-muted-foreground">
+							Untyped Cards do not store typed properties.
+						</p>
+					{:else if propertyRows.length === 0}
 						<p class="mt-2 text-sm text-muted-foreground">No properties have been set.</p>
 					{:else}
 						<dl class="mt-4 grid gap-x-6 gap-y-4 text-sm sm:grid-cols-2">

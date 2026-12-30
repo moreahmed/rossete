@@ -15,6 +15,7 @@
 		getCardType,
 		listCardTemplates,
 		listCardTypes,
+		listSystemCardTemplates,
 		reactivateCardTemplate,
 		reactivateCardType,
 		updateCardTemplate,
@@ -22,7 +23,8 @@
 		type CardCapabilities,
 		type CardSubtype,
 		type CardTemplate,
-		type CardType
+		type CardType,
+		type SystemCardTemplate
 	} from '#lib/api/cards.ts';
 	import { getWorld as fetchWorld, type World } from '#lib/api/worlds.ts';
 	import {
@@ -38,6 +40,7 @@
 	import {
 		buildCardTemplatePatch,
 		buildCreateCardTemplateRequest,
+		buildDuplicateSystemCardTemplateRequest,
 		cardTemplateToForm,
 		duplicateTemplateForm,
 		emptyCardTemplateForm,
@@ -90,6 +93,18 @@
 	let templatesLoading = $state(false);
 	let templateLoadError = $state<string | null>(null);
 	let reactivatingTemplateId = $state<string | null>(null);
+
+	let systemTemplates = $state<SystemCardTemplate[]>([]);
+	let systemTemplatesLoading = $state(false);
+	let systemTemplateLoadError = $state<string | null>(null);
+	let duplicatingSystemTemplateId = $state<string | null>(null);
+	let systemTemplateActionError = $state<{
+		templateId: string;
+		message: string;
+	} | null>(null);
+
+	let systemTemplateViewOpen = $state(false);
+	let systemTemplateView = $state<SystemCardTemplate | null>(null);
 
 	let templateFormOpen = $state(false);
 	let templateFormMode = $state<'create' | 'edit'>('create');
@@ -205,10 +220,15 @@
 				types.some((type) => type.id === template.typeId && type.status !== 'archived')
 		)
 	);
+	let activeUntypedTemplates = $derived(
+		templates.filter((template) => template.status === 'active' && template.typeId === null)
+	);
 	let archivedTemplates = $derived(
 		canManage ? templates.filter((template) => template.status === 'archived') : []
 	);
-	let templateFormType = $derived(types.find((type) => type.id === templateFormTypeId) ?? null);
+	let templateFormType = $derived(
+		types.find((type) => type.id === templateForm.typeId.trim()) ?? null
+	);
 	let templateActionBusy = $derived(
 		Boolean(
 			templateLoadingForm || templateSaving || archiveTemplateArchiving || reactivatingTemplateId
@@ -225,10 +245,12 @@
 	}
 
 	function templateTypeName(template: CardTemplate): string {
+		if (template.typeId === null) return 'Untyped';
 		return types.find((type) => type.id === template.typeId)?.name ?? 'Unavailable type';
 	}
 
 	function templateSubtypeLabel(template: CardTemplate): string {
+		if (!template.typeId || !template.subtypeId) return 'No subtype';
 		const type = types.find((entry) => entry.id === template.typeId);
 		return subtypeName(type, template.subtypeId);
 	}
@@ -238,7 +260,44 @@
 		label: string;
 		value: string;
 	}[] {
-		const type = types.find((entry) => entry.id === template.typeId);
+		const type =
+			template.typeId === null
+				? null
+				: (types.find((entry) => entry.id === template.typeId) ?? null);
+		const definitions = type?.propertyDefinitions ?? [];
+		const entries = definitions.map((definition) => ({
+			key: definition.key,
+			label: definition.label,
+			value: cardPropertyDisplay(template.propertyValues?.[definition.key])
+		}));
+		const known = new Set(definitions.map((definition) => definition.key));
+		for (const [key, value] of Object.entries(template.propertyValues ?? {})) {
+			if (!known.has(key)) {
+				entries.push({ key, label: key, value: cardPropertyDisplay(value) });
+			}
+		}
+		return entries;
+	}
+
+	function systemTemplateTypeLabel(template: SystemCardTemplate): string {
+		if (template.typeKey === null) return 'Untyped';
+		return types.find((type) => type.systemKey === template.typeKey)?.name ?? template.typeKey;
+	}
+
+	function systemTemplateSubtypeLabel(template: SystemCardTemplate): string {
+		if (template.typeKey === null) return 'No subtype';
+		return template.subtypeKey ?? 'No subtype';
+	}
+
+	function systemTemplatePropertyEntries(template: SystemCardTemplate): {
+		key: string;
+		label: string;
+		value: string;
+	}[] {
+		const type =
+			template.typeKey === null
+				? null
+				: (types.find((entry) => entry.systemKey === template.typeKey) ?? null);
 		const definitions = type?.propertyDefinitions ?? [];
 		const entries = definitions.map((definition) => ({
 			key: definition.key,
@@ -409,6 +468,7 @@
 			if (!draft || !draft.data) continue;
 			const normalized = normalizeCardTemplateForm(draft.data);
 			if (isCardTemplateFormPristine(normalized)) continue;
+			if (!normalized.typeId && type.id) normalized.typeId = type.id;
 			if (!canManage || type.status === 'archived') continue;
 			resetTemplateFormState();
 			templateFormMode = 'create';
@@ -416,7 +476,7 @@
 			templateEditingId = null;
 			templateEditing = null;
 			templateForm = normalized;
-			templateBaselineJson = JSON.stringify(emptyCardTemplateForm());
+			templateBaselineJson = JSON.stringify({ ...emptyCardTemplateForm(), typeId: type.id });
 			templateCapturedEtag = '';
 			templateDraftKey = key;
 			templateDraftRestored = true;
@@ -432,10 +492,44 @@
 			formOpen = false;
 			return;
 		}
+		if (canManage) {
+			const key = cardTemplateCreateDraftKey(id, null);
+			const draft = await readCardDraft<CardTemplateFormValues>(key);
+			if (seq !== requestSeq) return;
+			if (draft && draft.data) {
+				const normalized = normalizeCardTemplateForm(draft.data);
+				if (!isCardTemplateFormPristine(normalized)) {
+					resetTemplateFormState();
+					templateFormMode = 'create';
+					templateFormTypeId = '';
+					templateEditingId = null;
+					templateEditing = null;
+					templateForm = { ...normalized, typeId: '' };
+					templateBaselineJson = JSON.stringify(emptyCardTemplateForm());
+					templateCapturedEtag = '';
+					templateDraftKey = key;
+					templateDraftRestored = true;
+					templateDraftPending = Boolean(draft.pending);
+					templateDraftUpdatedAt = draft.updatedAt ?? null;
+					templateFieldErrors = {};
+					templateGeneralError = draft.pending
+						? 'Pending Card template draft restored from this browser — it has not been saved to the server.'
+						: null;
+					templateConflictMessage = null;
+					templateFormOpen = true;
+					templateDraftReady = true;
+					formOpen = false;
+					return;
+				}
+			}
+		}
 		for (const template of loadedTemplates) {
 			if (!canManage || template.status !== 'active') continue;
-			const type = loadedTypes.find((entry) => entry.id === template.typeId);
-			if (!type) continue;
+			const type =
+				template.typeId === null
+					? null
+					: (loadedTypes.find((entry) => entry.id === template.typeId) ?? null);
+			if (template.typeId !== null && !type) continue;
 			const key = cardTemplateEditDraftKey(id, template.id);
 			const draft = await readCardDraft<CardTemplateFormValues>(key);
 			if (seq !== requestSeq) return;
@@ -445,7 +539,7 @@
 			if (stableStringify(normalized) === stableStringify(serverForm)) continue;
 			resetTemplateFormState();
 			templateFormMode = 'edit';
-			templateFormTypeId = type.id;
+			templateFormTypeId = type?.id ?? '';
 			templateEditingId = template.id;
 			templateEditing = template;
 			templateForm = normalized;
@@ -482,6 +576,13 @@
 		templates = [];
 		templatesLoading = true;
 		templateLoadError = null;
+		systemTemplates = [];
+		systemTemplatesLoading = true;
+		systemTemplateLoadError = null;
+		duplicatingSystemTemplateId = null;
+		systemTemplateActionError = null;
+		systemTemplateViewOpen = false;
+		systemTemplateView = null;
 		resetTemplateFormState();
 		templateViewSeq += 1;
 		templateViewOpen = false;
@@ -502,10 +603,15 @@
 				(result) => ({ result, error: null as unknown }),
 				(error: unknown) => ({ result: null, error })
 			);
-			const [worldResult, typesResult, templateOutcome] = await Promise.all([
+			const systemTemplatesPromise = listSystemCardTemplates().then(
+				(result) => ({ result, error: null as unknown }),
+				(error: unknown) => ({ result: null, error })
+			);
+			const [worldResult, typesResult, templateOutcome, systemTemplateOutcome] = await Promise.all([
 				fetchWorld(id),
 				listCardTypes(id, { includeArchived: true }),
-				templatesPromise
+				templatesPromise,
+				systemTemplatesPromise
 			]);
 			if (seq !== requestSeq) return;
 			world = worldResult.world;
@@ -518,6 +624,13 @@
 				templates = [];
 				templateLoadError = `Unable to load Card templates. ${cardErrorText(templateOutcome.error)}`;
 			}
+			if (systemTemplateOutcome.result) {
+				systemTemplates = systemTemplateOutcome.result.items;
+				systemTemplateLoadError = null;
+			} else {
+				systemTemplates = [];
+				systemTemplateLoadError = `Unable to load system Card templates. ${cardErrorText(systemTemplateOutcome.error)}`;
+			}
 			await restoreDraftOnLoad(id, seq, types, templates);
 		} catch (error) {
 			if (seq !== requestSeq) return;
@@ -526,7 +639,25 @@
 			if (seq === requestSeq) {
 				loading = false;
 				templatesLoading = false;
+				systemTemplatesLoading = false;
 			}
+		}
+	}
+
+	async function reloadSystemTemplates() {
+		if (systemTemplatesLoading) return;
+		const seq = requestSeq;
+		systemTemplatesLoading = true;
+		systemTemplateLoadError = null;
+		try {
+			const result = await listSystemCardTemplates();
+			if (seq !== requestSeq) return;
+			systemTemplates = result.items;
+		} catch (error) {
+			if (seq !== requestSeq) return;
+			systemTemplateLoadError = `Unable to load system Card templates. ${cardErrorText(error)}`;
+		} finally {
+			if (seq === requestSeq) systemTemplatesLoading = false;
 		}
 	}
 
@@ -1211,7 +1342,7 @@
 	}
 
 	async function openCreateTemplateForm(
-		type: CardType,
+		type: CardType | null,
 		prefill: CardTemplateFormValues | null = null
 	) {
 		if (!canManage || templateLoadingForm || templateSaving) return;
@@ -1219,19 +1350,23 @@
 		pageStatus = null;
 		templateLoadingForm = true;
 		try {
+			const typeId = type?.id ?? '';
 			resetTemplateFormState();
 			templateFormMode = 'create';
-			templateFormTypeId = type.id;
+			templateFormTypeId = typeId;
 			templateEditingId = null;
 			templateEditing = null;
-			templateForm = prefill ? normalizeCardTemplateForm(prefill) : emptyCardTemplateForm();
-			templateBaselineJson = JSON.stringify(emptyCardTemplateForm());
+			templateForm = prefill
+				? normalizeCardTemplateForm(prefill, typeId)
+				: { ...emptyCardTemplateForm(), typeId };
+			templateBaselineJson = JSON.stringify({ ...emptyCardTemplateForm(), typeId });
 			templateCapturedEtag = '';
-			templateDraftKey = cardTemplateCreateDraftKey(worldId, type.id);
+			templateDraftKey = cardTemplateCreateDraftKey(worldId, type?.id ?? null);
 			if (!prefill) {
 				const saved = await readCardDraft<CardTemplateFormValues>(templateDraftKey);
 				if (saved && saved.data) {
-					const normalized = normalizeCardTemplateForm(saved.data);
+					const normalized = normalizeCardTemplateForm(saved.data, typeId);
+					if (!normalized.typeId && type) normalized.typeId = type.id;
 					if (!isCardTemplateFormPristine(normalized)) {
 						templateForm = normalized;
 						templateDraftRestored = true;
@@ -1265,14 +1400,15 @@
 				pageAlert = 'Archived Card templates must be reactivated before editing.';
 				return;
 			}
-			const type = types.find((entry) => entry.id === latest.typeId) ?? null;
-			if (!type) {
+			const type =
+				latest.typeId === null ? null : (types.find((entry) => entry.id === latest.typeId) ?? null);
+			if (latest.typeId !== null && !type) {
 				pageAlert = 'The Card type for this template is unavailable.';
 				return;
 			}
 			resetTemplateFormState();
 			templateFormMode = 'edit';
-			templateFormTypeId = type.id;
+			templateFormTypeId = type?.id ?? '';
 			templateEditingId = latest.id;
 			templateEditing = latest;
 			const serverForm = cardTemplateToForm(latest, type);
@@ -1312,8 +1448,11 @@
 	async function duplicateTemplate(template: CardTemplate) {
 		if (!canManage || templateLoadingForm || templateSaving) return;
 		if (template.status !== 'active') return;
-		const type = types.find((entry) => entry.id === template.typeId) ?? null;
-		if (!type || type.status === 'archived') {
+		const type =
+			template.typeId === null
+				? null
+				: (types.find((entry) => entry.id === template.typeId) ?? null);
+		if (template.typeId !== null && (!type || type.status === 'archived')) {
 			pageAlert = 'Card templates can only be duplicated within an active Card type.';
 			return;
 		}
@@ -1325,7 +1464,7 @@
 
 	async function discardTemplateDraft() {
 		if (templateSaving || !templateFormOpen || !templateDraftKey) return;
-		if (templateFormMode === 'edit' && templateEditing && templateFormType) {
+		if (templateFormMode === 'edit' && templateEditing) {
 			const serverForm = cardTemplateToForm(templateEditing, templateFormType);
 			templateDraftReady = false;
 			templateForm = serverForm;
@@ -1345,8 +1484,9 @@
 			templateDraftReady = true;
 		} else {
 			templateDraftReady = false;
-			templateForm = emptyCardTemplateForm();
-			templateBaselineJson = JSON.stringify(templateForm);
+			const resetForm = { ...emptyCardTemplateForm(), typeId: templateFormTypeId };
+			templateForm = resetForm;
+			templateBaselineJson = JSON.stringify(resetForm);
 			templateFieldErrors = {};
 			templateGeneralError = null;
 			templateConflictMessage = null;
@@ -1368,7 +1508,6 @@
 		const draft = {
 			worldId,
 			mode: templateFormMode,
-			typeId: templateFormTypeId,
 			templateId: templateEditingId,
 			baseEtag: templateCapturedEtag,
 			...templateFormSnapshot()
@@ -1390,14 +1529,15 @@
 			capabilities = mergeCapabilities(capabilities, result.capabilities);
 			const latest = result.template;
 			templates = templates.map((entry) => (entry.id === latest.id ? latest : entry));
-			const type = types.find((entry) => entry.id === latest.typeId) ?? null;
-			if (!type) {
+			const type =
+				latest.typeId === null ? null : (types.find((entry) => entry.id === latest.typeId) ?? null);
+			if (latest.typeId !== null && !type) {
 				templateGeneralError = 'The Card type for this template is unavailable.';
 				return;
 			}
 			templateDraftReady = false;
 			templateEditing = latest;
-			templateFormTypeId = type.id;
+			templateFormTypeId = type?.id ?? '';
 			const serverForm = cardTemplateToForm(latest, type);
 			templateForm = serverForm;
 			templateBaselineJson = JSON.stringify(serverForm);
@@ -1433,10 +1573,6 @@
 		templateFormNotice = null;
 
 		const type = templateFormType;
-		if (!type || type.status === 'archived') {
-			templateGeneralError = 'Card templates can only be created or edited for active Card types.';
-			return;
-		}
 		const validation = validateCardTemplateForm(
 			templateForm,
 			type,
@@ -1464,9 +1600,11 @@
 				];
 				capabilities = mergeCapabilities(capabilities, result.capabilities);
 				const createdName = result.template.name;
-				const typeName = type.name;
+				const typeName = type?.name;
 				resetTemplateFormState();
-				pageStatus = `Card template "${createdName}" created for ${typeName}.`;
+				pageStatus = typeName
+					? `Card template "${createdName}" created for ${typeName}.`
+					: `Card template "${createdName}" created as an untyped template.`;
 			} else if (templateEditingId && templateEditing) {
 				const patch = buildCardTemplatePatch(templateForm, templateEditing, type);
 				if (Object.keys(patch).length === 0) {
@@ -1557,6 +1695,63 @@
 		templateView = null;
 		templateViewLoading = false;
 		templateViewError = null;
+	}
+
+	function openSystemTemplateView(template: SystemCardTemplate) {
+		systemTemplateView = template;
+		systemTemplateViewOpen = true;
+	}
+
+	function closeSystemTemplateView() {
+		systemTemplateViewOpen = false;
+		systemTemplateView = null;
+	}
+
+	async function duplicateSystemTemplate(template: SystemCardTemplate) {
+		if (!canManage || templateActionBusy || duplicatingSystemTemplateId) return;
+		systemTemplateActionError = null;
+		duplicatingSystemTemplateId = template.id;
+		try {
+			const result = await createCardTemplate(
+				worldId,
+				buildDuplicateSystemCardTemplateRequest(template, template.name)
+			);
+			templates = [
+				...templates.filter((entry) => entry.id !== result.template.id),
+				result.template
+			];
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			const created = result.template;
+			const type =
+				created.typeId === null
+					? null
+					: (types.find((entry) => entry.id === created.typeId) ?? null);
+			resetTemplateFormState();
+			const serverForm = cardTemplateToForm(created, type);
+			templateFormMode = 'edit';
+			templateEditingId = created.id;
+			templateEditing = created;
+			templateFormTypeId = created.typeId ?? '';
+			templateForm = serverForm;
+			templateBaselineJson = JSON.stringify(serverForm);
+			templateCapturedEtag = etagForCardTemplate(created, result.etag);
+			templateDraftKey = cardTemplateEditDraftKey(worldId, created.id);
+			templateDraftReady = true;
+			templateDraftRestored = false;
+			templateDraftPending = false;
+			templateFormOpen = true;
+			formOpen = false;
+			templateFormNotice = `Duplicated from system template "${template.name}". Edit the World template and save to customize it.`;
+			pageStatus = `System template "${template.name}" duplicated as "${created.name}" in this World.`;
+		} catch (error) {
+			systemTemplateActionError = {
+				templateId: template.id,
+				message: `Unable to duplicate system template "${template.name}". ${cardErrorText(error)}`
+			};
+			if (error instanceof CardApiError && error.status === 403) permissionDenied = true;
+		} finally {
+			duplicatingSystemTemplateId = null;
+		}
 	}
 
 	async function openArchiveTemplate(template: CardTemplate) {
@@ -2297,7 +2492,7 @@
 			</section>
 		{/if}
 
-		{#if templateFormOpen && canManage && templateFormType}
+		{#if templateFormOpen && canManage}
 			<section class="rs-panel space-y-5 p-5" aria-labelledby="card-template-form-heading">
 				<div class="flex flex-wrap items-start justify-between gap-3">
 					<div>
@@ -2308,8 +2503,12 @@
 						</h2>
 						<p class="mt-1 text-sm text-muted-foreground">
 							{templateFormMode === 'create'
-								? `Create a reusable template for the ${templateFormType.name} Card type.`
-								: `Editing version ${templateEditing?.version ?? 'unknown'} with base version ${templateCapturedEtag || 'unknown'} for ${templateFormType.name}.`}
+								? templateFormType
+									? `Create a reusable template for the ${templateFormType.name} Card type.`
+									: 'Create a reusable untyped template for this World.'
+								: templateFormType
+									? `Editing version ${templateEditing?.version ?? 'unknown'} with base version ${templateCapturedEtag || 'unknown'} for ${templateFormType.name}.`
+									: `Editing version ${templateEditing?.version ?? 'unknown'} with base version ${templateCapturedEtag || 'unknown'} for an untyped template.`}
 						</p>
 					</div>
 					<button
@@ -2430,6 +2629,7 @@
 						bind:values={templateForm}
 						bind:errors={templateFieldErrors}
 						cardType={templateFormType}
+						cardTypes={types}
 						{worldId}
 						disabled={templateSaving}
 						originalTemplate={templateEditing}
@@ -2475,6 +2675,118 @@
 				</form>
 			</section>
 		{/if}
+
+		<section class="rs-panel overflow-hidden" aria-labelledby="system-card-templates-heading">
+			<div class="border-b border-border px-4 py-3">
+				<h2 id="system-card-templates-heading" class="text-base font-semibold text-foreground">
+					System Card templates
+				</h2>
+				<p class="mt-1 text-xs text-muted-foreground">
+					Platform-owned, immutable templates available to every World. Duplicate one into this
+					World to customize its content blocks.
+				</p>
+				<p class="mt-1 text-xs text-muted-foreground">
+					{systemTemplates.length} system {systemTemplates.length === 1 ? 'template' : 'templates'}
+				</p>
+			</div>
+			{#if systemTemplateLoadError}
+				<div
+					role="alert"
+					class="m-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger/10 px-4 py-3 text-sm text-danger"
+				>
+					<span>{systemTemplateLoadError}</span>
+					<button
+						type="button"
+						class="rounded-md border border-danger/50 px-2.5 py-1 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
+						disabled={systemTemplatesLoading}
+						onclick={() => void reloadSystemTemplates()}
+					>
+						Retry system templates
+					</button>
+				</div>
+			{/if}
+			{#if systemTemplatesLoading && systemTemplates.length === 0}
+				<p role="status" class="p-4 text-sm text-muted-foreground">
+					Loading system Card templates…
+				</p>
+			{:else if systemTemplates.length === 0}
+				<div class="p-4">
+					<p class="text-sm text-muted-foreground">No system Card templates are available.</p>
+				</div>
+			{:else}
+				<ul class="divide-y divide-border">
+					{#each systemTemplates as template (template.id)}
+						{@const typeLabel =
+							template.typeKey === null
+								? 'Untyped'
+								: (types.find((entry) => entry.systemKey === template.typeKey)?.name ??
+									template.typeKey)}
+						{@const subtypeLabel =
+							template.typeKey === null ? 'No subtype' : (template.subtypeKey ?? 'No subtype')}
+						<li class="p-4">
+							<div class="flex flex-wrap items-start justify-between gap-4">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-base font-semibold text-foreground">{template.name}</h3>
+										<span
+											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+										>
+											System
+										</span>
+										<span class="text-xs text-muted-foreground">Version {template.version}</span>
+									</div>
+									<div
+										class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+									>
+										<span>Type: {typeLabel}</span>
+										<span aria-hidden="true">·</span>
+										<span>Subtype: {subtypeLabel}</span>
+										<span aria-hidden="true">·</span>
+										<span>
+											{Object.keys(template.propertyValues ?? {}).length} property values ·
+											{template.contentBlocks?.length ?? 0} content blocks
+										</span>
+									</div>
+								</div>
+								<div class="flex flex-wrap items-center gap-2">
+									<button
+										type="button"
+										class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+										aria-label={`View system template ${template.name}`}
+										onclick={() => openSystemTemplateView(template)}
+									>
+										View
+									</button>
+									{#if canManage}
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+											aria-label={`Duplicate system template ${template.name} to this World`}
+											disabled={templateActionBusy ||
+												duplicatingSystemTemplateId !== null ||
+												!canManage}
+											onclick={() => void duplicateSystemTemplate(template)}
+										>
+											{duplicatingSystemTemplateId === template.id
+												? 'Duplicating…'
+												: 'Duplicate to this World'}
+										</button>
+									{/if}
+								</div>
+							</div>
+							{#if systemTemplateActionError?.templateId === template.id}
+								<div
+									role="alert"
+									class="mt-3 rounded-lg border border-danger/50 bg-danger/10 px-3 py-2.5 text-sm text-danger"
+								>
+									{systemTemplateActionError.message}
+								</div>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
 
 		<section class="rs-panel overflow-hidden" aria-labelledby="active-card-types-heading">
 			<div class="border-b border-border px-4 py-3">
@@ -2748,6 +3060,119 @@
 										</button>
 									</div>
 								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+
+		<section class="rs-panel overflow-hidden" aria-labelledby="untyped-card-templates-heading">
+			<div
+				class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3"
+			>
+				<div>
+					<h2 id="untyped-card-templates-heading" class="text-base font-semibold text-foreground">
+						Untyped Card templates
+					</h2>
+					<p class="mt-1 text-xs text-muted-foreground">
+						World custom templates without a Card type. Untyped templates store content blocks and
+						can be applied to untyped Cards. {activeUntypedTemplates.length} active untyped
+						{activeUntypedTemplates.length === 1 ? 'template' : 'templates'}.
+					</p>
+				</div>
+				{#if canManage}
+					<button
+						type="button"
+						class="inline-flex min-h-8 items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+						aria-label="Create a new untyped Card template"
+						disabled={templateActionBusy || templateFormOpen}
+						onclick={() => void openCreateTemplateForm(null)}
+					>
+						Create a new template
+					</button>
+				{/if}
+			</div>
+			{#if templatesLoading && templates.length === 0}
+				<p role="status" class="p-4 text-sm text-muted-foreground">Loading templates…</p>
+			{:else if templateLoadError}
+				<p class="p-4 text-xs text-danger">
+					Templates are unavailable until template loading succeeds.
+				</p>
+			{:else if activeUntypedTemplates.length === 0}
+				<div class="p-4">
+					<p class="text-sm text-muted-foreground">
+						No active untyped templates yet.{#if canManage}
+							Create a new template to prepare reusable content blocks for untyped Cards.{/if}
+					</p>
+				</div>
+			{:else}
+				<ul class="divide-y divide-border">
+					{#each activeUntypedTemplates as template (template.id)}
+						<li class="p-4">
+							<div class="flex flex-wrap items-start justify-between gap-4">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-2">
+										<h3 class="text-base font-semibold text-foreground">{template.name}</h3>
+										<span
+											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
+										>
+											World
+										</span>
+										<span class="text-xs text-muted-foreground">Version {template.version}</span>
+									</div>
+									<div
+										class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+									>
+										<span>Type: {templateTypeName(template)}</span>
+										<span aria-hidden="true">·</span>
+										<span>Default subtype: {templateSubtypeLabel(template)}</span>
+										<span aria-hidden="true">·</span>
+										<span>
+											{Object.keys(template.propertyValues ?? {}).length} property values ·
+											{template.contentBlocks?.length ?? 0} content blocks
+										</span>
+									</div>
+								</div>
+								<div class="flex flex-wrap items-center gap-2">
+									<button
+										type="button"
+										class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+										aria-label={`View template ${template.name}`}
+										onclick={() => void openTemplateView(template)}
+									>
+										View
+									</button>
+									{#if canManage}
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+											aria-label={`Edit template ${template.name}`}
+											disabled={templateActionBusy}
+											onclick={() => void openEditTemplateForm(template)}
+										>
+											Edit
+										</button>
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
+											aria-label={`Duplicate template ${template.name}`}
+											disabled={templateActionBusy}
+											onclick={() => void duplicateTemplate(template)}
+										>
+											Duplicate
+										</button>
+										<button
+											type="button"
+											class="inline-flex min-h-9 items-center justify-center rounded-md border border-danger/50 bg-danger/10 px-3.5 py-2 text-sm font-medium text-danger hover:bg-danger/20 disabled:opacity-60"
+											aria-label={`Archive template ${template.name}`}
+											disabled={templateActionBusy}
+											onclick={() => void openArchiveTemplate(template)}
+										>
+											Archive
+										</button>
+									{/if}
+								</div>
 							</div>
 						</li>
 					{/each}
@@ -3146,6 +3571,74 @@
 				type="button"
 				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
 				onclick={closeTemplateView}
+			>
+				Close
+			</button>
+		{/snippet}
+	</Modal>
+
+	<Modal
+		id="view-system-card-template"
+		open={systemTemplateViewOpen}
+		title={systemTemplateView?.name ?? 'System Card template'}
+		description="Platform-owned system template details. Duplicate it into this World to customize it."
+		onclose={closeSystemTemplateView}
+	>
+		{#if systemTemplateView}
+			<div class="space-y-4 text-sm">
+				<div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+					<span class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-foreground">
+						System
+					</span>
+					<span>Version {systemTemplateView.version}</span>
+					<span aria-hidden="true">·</span>
+					<span>Type: {systemTemplateTypeLabel(systemTemplateView)}</span>
+					<span aria-hidden="true">·</span>
+					<span>Subtype: {systemTemplateSubtypeLabel(systemTemplateView)}</span>
+				</div>
+
+				<div>
+					<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+						Property values
+					</h3>
+					{#if systemTemplatePropertyEntries(systemTemplateView).length === 0}
+						<p class="mt-1.5 text-muted-foreground">No property values stored.</p>
+					{:else}
+						<dl class="mt-2 space-y-1.5">
+							{#each systemTemplatePropertyEntries(systemTemplateView) as entry (entry.key)}
+								<div
+									class="flex items-start justify-between gap-4 rounded-md bg-surface-2 px-3 py-2"
+								>
+									<dt class="text-muted-foreground">
+										{entry.label}
+										<span class="font-mono text-[0.68rem] text-subtle">({entry.key})</span>
+									</dt>
+									<dd class="text-right text-foreground">{entry.value}</dd>
+								</div>
+							{/each}
+						</dl>
+					{/if}
+				</div>
+
+				<div>
+					<h3 class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+						Content blocks
+					</h3>
+					<div class="mt-2">
+						{#if (systemTemplateView.contentBlocks?.length ?? 0) === 0}
+							<p class="text-muted-foreground">No content blocks stored.</p>
+						{:else}
+							<BlockList blocks={systemTemplateView.contentBlocks} {worldId} />
+						{/if}
+					</div>
+				</div>
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+				onclick={closeSystemTemplateView}
 			>
 				Close
 			</button>

@@ -14,8 +14,10 @@ import type {
 	CardPropertyDefinition,
 	CardSubtype,
 	CardTemplate,
-	CardType
+	CardType,
+	SystemCardTemplate
 } from '#lib/api/cards.ts';
+import type { MediaAsset } from '#lib/api/media.ts';
 import type { World, WorldPage } from '#lib/api/worlds.ts';
 
 const APP_ORIGIN = 'http://127.0.0.1:4173';
@@ -149,6 +151,7 @@ function makeCardType(worldId: string, overrides: Partial<CardType> = {}): CardT
 	return {
 		id: '33333333-3333-4333-8333-333333333333',
 		worldId,
+		systemKey: null,
 		name: 'Character',
 		subtypes: makeSubtypes(),
 		propertyDefinitions: makePropertyDefinitions(),
@@ -156,6 +159,56 @@ function makeCardType(worldId: string, overrides: Partial<CardType> = {}): CardT
 		version: 1,
 		...overrides
 	};
+}
+
+function makeMediaAsset(worldId: string, overrides: Partial<MediaAsset> = {}): MediaAsset {
+	return {
+		id: '66666666-6666-4666-8666-666666666666',
+		worldId,
+		name: 'Harbor Map',
+		tags: [],
+		kind: 'image',
+		mimeType: 'image/png',
+		byteSize: 68,
+		width: 1,
+		height: 1,
+		originalFilename: 'harbor-map.png',
+		status: 'active',
+		usageCount: 0,
+		createdBy: '99999999-9999-4999-8999-999999999999',
+		updatedBy: '99999999-9999-4999-8999-999999999999',
+		createdAt: '2026-01-01T12:00:00.000Z',
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		deletedAt: null,
+		version: 1,
+		...overrides
+	};
+}
+
+function makeSystemTemplate(overrides: Partial<SystemCardTemplate> = {}): SystemCardTemplate {
+	return {
+		id: '57777777-7777-4777-8777-777777777771',
+		name: 'System Investigator',
+		typeKey: 'character',
+		subtypeKey: 'hero',
+		propertyValues: { bio: 'Catalog bio' },
+		contentBlocks: [],
+		version: 3,
+		...overrides
+	};
+}
+
+const TINY_PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+	'base64'
+);
+
+async function fulfillMediaContent(route: Route): Promise<void> {
+	await route.fulfill({
+		status: 200,
+		headers: { 'content-type': 'image/png' },
+		body: TINY_PNG
+	});
 }
 
 function makeCard(worldId: string, overrides: Partial<Card> = {}): Card {
@@ -188,6 +241,17 @@ function cardPage(items: Card[], nextCursor: string | null = null): CardPage {
 function isWorldsApi(url: URL): boolean {
 	return url.pathname.startsWith('/api/v1/worlds');
 }
+
+test.beforeEach(async ({ page }) => {
+	await page.route('**/api/v1/system/card-templates**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (request.method() === 'GET' && url.pathname === '/api/v1/system/card-templates') {
+			return fulfillJson(route, 200, { items: [] });
+		}
+		return route.continue();
+	});
+});
 
 async function mockWorldBasics(
 	route: Route,
@@ -349,6 +413,7 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	const subtypeId = type.subtypes[0].id;
 	const parentId = '55555555-5555-4555-8555-555555555555';
 	const coverId = '66666666-6666-4666-8666-666666666666';
+	const coverAsset = makeMediaAsset(worldId, { id: coverId, name: 'Harbor Map' });
 	const rivalId = '77777777-7777-4777-8777-777777777777';
 	const newCardId = '48888888-8888-4888-8888-888888888888';
 	const rivalCard = makeCard(worldId, { id: rivalId, name: 'Rival Name', aliases: [] });
@@ -371,6 +436,26 @@ test('create form validates, keeps and restores draft, retries with one idempote
 			}
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
 				return fulfillJson(route, 200, { items: [type] }, { 'x-rossete-can-create-cards': 'true' });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/media`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [coverAsset], nextCursor: null },
+					{ 'x-rossete-can-manage-media': 'true' }
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/media/${coverId}`
+			) {
+				return fulfillJson(route, 200, coverAsset);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/media/${coverId}/content`
+			) {
+				return fulfillMediaContent(route);
 			}
 			if (request.method() === 'POST' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
 				postAttempts += 1;
@@ -446,7 +531,15 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	await page.locator('#card-alias-0').fill('The Ember');
 	await page.getByRole('button', { name: 'Add alias' }).click();
 	await page.locator('#card-alias-1').fill('Ashborn');
-	await page.locator('#card-cover-media').fill(coverId);
+	await expect(page.locator('#card-cover-media')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Choose cover image' }).click();
+	const coverDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await expect(coverDialog.getByRole('button', { name: /Harbor Map/ })).toBeVisible();
+	await coverDialog.getByRole('button', { name: /Harbor Map/ }).click();
+	await expect(coverDialog).toBeHidden();
+	await expect(page.getByRole('button', { name: 'Replace cover image' })).toBeVisible();
+	await expect(page.getByRole('img', { name: 'Cover preview' })).toBeVisible();
+	await expect(page.getByText(/Harbor Map/)).toBeVisible();
 	await page.locator('#card-cover-rotation').selectOption('90');
 	await page.getByLabel('Add crop metadata').check();
 	await page.locator('#card-crop-x').fill('0.1');
@@ -499,7 +592,8 @@ test('create form validates, keeps and restores draft, retries with one idempote
 		'Unable to reach the Card service. Check your connection and try again.'
 	);
 	await expect(page.locator('#card-name')).toHaveValue('Ember');
-	await expect(page.locator('#card-cover-media')).toHaveValue(coverId);
+	await expect(page.getByRole('button', { name: 'Replace cover image' })).toBeVisible();
+	await expect(page.getByRole('img', { name: 'Cover preview' })).toBeVisible();
 	expect(postAttempts).toBe(3);
 
 	// A reload restores the draft, pending marker, and the stable idempotency key.
@@ -999,6 +1093,7 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 				const created: CardType = {
 					id: typeId,
 					worldId,
+					systemKey: null,
 					name: typeof body.name === 'string' ? body.name : '',
 					subtypes: [{ id: subtypeId, name: 'Guild', status: 'active' }],
 					propertyDefinitions: [
@@ -1775,6 +1870,8 @@ test('Card template management supports type-scoped create, edit conflict recove
 	const makeTemplate = (overrides: Partial<CardTemplate>): CardTemplate => ({
 		id: investigatorId,
 		worldId,
+		sourceSystemTemplateId: null,
+		sourceSystemTemplateVersion: null,
 		name: 'Investigator',
 		typeId: charTypeId,
 		subtypeId: heroId,
@@ -2056,6 +2153,8 @@ test('Card creation template chooser loads independently, retries apply, initial
 	const investigatorTemplate: CardTemplate = {
 		id: investigatorId,
 		worldId,
+		sourceSystemTemplateId: null,
+		sourceSystemTemplateVersion: null,
 		name: 'Investigator',
 		typeId: charTypeId,
 		subtypeId: heroId,
@@ -2184,7 +2283,10 @@ test('Card creation template chooser loads independently, retries apply, initial
 	await expect(templateAlert).toHaveCount(0);
 
 	const chooser = page.locator('#card-template-chooser');
-	await expect(chooser.locator('option')).toHaveText(['Blank', 'Investigator — Character / Hero']);
+	await expect(chooser.locator('option')).toHaveText([
+		'Blank',
+		'Investigator — Character / Hero · World'
+	]);
 	await page.locator('#card-template-search').fill('no such template');
 	await expect(page.getByText('No templates match this search.')).toBeVisible();
 	await page.locator('#card-template-search').fill('invest');
@@ -2231,4 +2333,1187 @@ test('Card creation template chooser loads independently, retries apply, initial
 	}[];
 	expect(submittedBlocks).toHaveLength(1);
 	expect(submittedBlocks[0]).toMatchObject({ type: 'text', data: { text: 'Template block' } });
+});
+
+test('Untyped Cards support explicit No type creation, cover picker, list, detail, and edit without type lookups', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000012';
+	const world = makeWorld({ id: worldId, name: 'Untyped Cards World' });
+	const type = makeCardType(worldId);
+	const coverId = '66666666-6666-4666-8666-666666666677';
+	const coverAsset = makeMediaAsset(worldId, { id: coverId, name: 'Field Sketch' });
+	const parentId = '55555555-5555-4555-8555-555555555599';
+	const cardId = '48888888-8888-4888-8888-888888888899';
+	let currentCard: Card | null = null;
+	const postBodies: Record<string, unknown>[] = [];
+	const patchBodies: Record<string, unknown>[] = [];
+	const patchEtags: string[] = [];
+	let cardTypeDetailRequests = 0;
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/media`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [coverAsset], nextCursor: null },
+					{ 'x-rossete-can-manage-media': 'true' }
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/media/${coverId}`
+			) {
+				return fulfillJson(route, 200, coverAsset);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/media/${coverId}/content`
+			) {
+				return fulfillMediaContent(route);
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [type] },
+					{
+						'x-rossete-can-create-cards': 'true',
+						'x-rossete-can-manage-card-types': 'true'
+					}
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname.startsWith(`/api/v1/worlds/${worldId}/card-types/`)
+			) {
+				cardTypeDetailRequests += 1;
+				return fulfillJson(route, 404, { code: 'not_found', message: 'Not found.' });
+			}
+			if (request.method() === 'POST' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				postBodies.push(body);
+				currentCard = makeCard(worldId, {
+					id: cardId,
+					name: typeof body.name === 'string' ? body.name : '',
+					aliases: Array.isArray(body.aliases) ? (body.aliases as string[]) : [],
+					typeId: null,
+					subtypeId: null,
+					parentDocumentId:
+						typeof body.parentDocumentId === 'string' ? body.parentDocumentId : null,
+					coverImage: (body.coverImage ?? null) as Card['coverImage'],
+					properties: (body.properties ?? {}) as Card['properties'],
+					contentBlocks: (body.contentBlocks ?? []) as Card['contentBlocks'],
+					version: 1
+				});
+				return fulfillJson(route, 201, currentCard, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				if (!currentCard) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' });
+				}
+				return fulfillJson(route, 200, currentCard, {
+					etag: `"${currentCard.version}"`,
+					'x-rossete-can-update-cards': 'true',
+					'x-rossete-can-delete-cards': 'true'
+				});
+			}
+			if (
+				request.method() === 'PATCH' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				if (!currentCard) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' });
+				}
+				currentCard = makeCard(worldId, {
+					...currentCard,
+					name: typeof body.name === 'string' ? body.name : currentCard.name,
+					version: currentCard.version + 1
+				});
+				return fulfillJson(route, 200, currentCard, { etag: `"${currentCard.version}"` });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				return fulfillJson(route, 200, cardPage(currentCard ? [currentCard] : []));
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/new`);
+	await expect(page.getByRole('heading', { name: 'Create Card', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-type')).toHaveValue('');
+	await expect(page.locator('#card-type option:checked')).toHaveText('No type');
+	await expect(page.locator('#card-subtype')).toHaveCount(0);
+	await expect(page.locator('#card-property-0')).toHaveCount(0);
+	await expect(page.locator('#card-untyped-hint')).toContainText('This Card is untyped');
+	await page.locator('#card-name').fill('Loose Note');
+	await page.locator('#card-alias-0').fill('Marginalia');
+	await page.locator('#card-parent-document').fill(parentId);
+	await page.getByRole('button', { name: 'Choose cover image' }).click();
+	const coverDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await expect(coverDialog.getByRole('button', { name: /Field Sketch/ })).toBeVisible();
+	await coverDialog.getByRole('button', { name: /Field Sketch/ }).click();
+	await expect(coverDialog).toBeHidden();
+	await page.locator('#card-cover-rotation').selectOption('180');
+	await page.getByRole('button', { name: 'Add content block' }).click();
+	const blockEditor = page.getByRole('group', { name: 'Add content block' });
+	await blockEditor.getByLabel('Text content').fill('An untyped observation.');
+	await blockEditor.getByRole('button', { name: 'Add block' }).click();
+	await page.getByRole('button', { name: 'Create Card', exact: true }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=created$`));
+	await expect(page.getByRole('heading', { name: 'Loose Note', level: 1 })).toBeVisible();
+	await expect(page.getByText('Untyped', { exact: true })).toHaveCount(2);
+	await expect(page.getByText('Untyped Cards do not store typed properties.')).toBeVisible();
+	expect(postBodies).toHaveLength(1);
+	expect(postBodies[0]).toMatchObject({
+		name: 'Loose Note',
+		aliases: ['Marginalia'],
+		typeId: null,
+		subtypeId: null,
+		parentDocumentId: parentId,
+		coverImage: { mediaId: coverId, rotation: 180 },
+		properties: {}
+	});
+	const createdBlocks = postBodies[0].contentBlocks as {
+		type: string;
+		data: Record<string, unknown>;
+	}[];
+	expect(createdBlocks).toHaveLength(1);
+	expect(createdBlocks[0]).toMatchObject({
+		type: 'text',
+		data: { text: 'An untyped observation.' }
+	});
+	expect(cardTypeDetailRequests).toBe(0);
+
+	await page.goto(`/worlds/${worldId}/cards`);
+	await expect(page.getByRole('heading', { name: 'Cards', level: 1 })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Loose Note' })).toBeVisible();
+	await expect(page.getByText('Untyped', { exact: true })).toBeVisible();
+	await expect(page.getByText('Card type unavailable')).toHaveCount(0);
+	expect(cardTypeDetailRequests).toBe(0);
+
+	await page.goto(`/worlds/${worldId}/cards/${cardId}/edit`);
+	await expect(page.getByRole('heading', { name: 'Edit Loose Note', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-type')).toHaveValue('');
+	await expect(page.locator('#card-subtype')).toHaveCount(0);
+	await expect(page.locator('#card-property-0')).toHaveCount(0);
+	await page.locator('#card-name').fill('Loose Note Revised');
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=updated$`));
+	await expect(page.getByRole('heading', { name: 'Loose Note Revised', level: 1 })).toBeVisible();
+	expect(patchBodies).toHaveLength(1);
+	expect(patchBodies[0]).toEqual({ name: 'Loose Note Revised' });
+	expect(patchEtags[0]).toBe('"1"');
+	expect(cardTypeDetailRequests).toBe(0);
+});
+
+test('typed to untyped conversion confirms before clearing, sends atomic patch, and preserves draft on conflict', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000013';
+	const world = makeWorld({ id: worldId, name: 'Conversion World' });
+	const type = makeCardType(worldId, {
+		propertyDefinitions: [
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false },
+			{ key: 'age', label: 'Age', kind: 'number', required: false }
+		]
+	});
+	const subtypeId = type.subtypes[0].id;
+	const cardId = '4aaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab';
+	const blockId = 'c3333333-3333-4333-8333-333333333334';
+	let currentCard = makeCard(worldId, {
+		id: cardId,
+		name: 'Typed Note',
+		aliases: ['Former Typed'],
+		typeId: type.id,
+		subtypeId,
+		properties: { bio: 'Keeper', age: 42 },
+		contentBlocks: [{ id: blockId, type: 'text', data: { text: 'Existing note' } }],
+		version: 1
+	});
+	const patchBodies: Record<string, unknown>[] = [];
+	const patchEtags: string[] = [];
+	let patchAttempts = 0;
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(route, 200, { items: [type] });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				return fulfillJson(route, 200, currentCard, {
+					etag: `"${currentCard.version}"`,
+					'x-rossete-can-update-cards': 'true',
+					'x-rossete-can-delete-cards': 'true'
+				});
+			}
+			if (
+				request.method() === 'PATCH' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				patchAttempts += 1;
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				if (patchAttempts === 1) {
+					return fulfillJson(route, 409, {
+						code: 'invalid_type_transition',
+						message:
+							'Clearing a Card type requires explicit typeId, subtypeId, and properties values.'
+					});
+				}
+				currentCard = makeCard(worldId, {
+					...currentCard,
+					name: typeof body.name === 'string' ? body.name : currentCard.name,
+					typeId: null,
+					subtypeId: null,
+					properties: {},
+					version: currentCard.version + 1
+				});
+				return fulfillJson(route, 200, currentCard, { etag: `"${currentCard.version}"` });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/${cardId}/edit`);
+	await expect(page.getByRole('heading', { name: 'Edit Typed Note', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-type')).toHaveValue(type.id);
+	await expect(page.locator('#card-subtype')).toHaveValue(subtypeId);
+	await expect(page.locator('#card-property-0')).toHaveValue('Keeper');
+	await page.locator('#card-name').fill('Converted Note');
+
+	await page.locator('#card-type').selectOption('');
+	const convertDialog = page.getByRole('dialog', { name: 'Convert to untyped Card' });
+	await expect(convertDialog).toBeVisible();
+	await expect(convertDialog).toContainText('clears all typed property values');
+	await expect(page.locator('#card-type')).toHaveValue(type.id);
+	await convertDialog.getByRole('button', { name: 'Cancel' }).click();
+	await expect(convertDialog).toBeHidden();
+	await expect(page.locator('#card-type')).toHaveValue(type.id);
+	await expect(page.locator('#card-property-0')).toHaveValue('Keeper');
+
+	await page.locator('#card-type').selectOption('');
+	await expect(convertDialog).toBeVisible();
+	await convertDialog.getByRole('button', { name: 'Convert to untyped' }).click();
+	await expect(convertDialog).toBeHidden();
+	await expect(page.locator('#card-type')).toHaveValue('');
+	await expect(page.locator('#card-subtype')).toHaveCount(0);
+	await expect(page.locator('#card-property-0')).toHaveCount(0);
+	await expect(page.locator('#card-untyped-hint')).toBeVisible();
+	await expect(page.locator('#card-name')).toHaveValue('Converted Note');
+
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	const conflictAlert = page.getByRole('alert').filter({
+		hasText: 'Clearing a Card type requires explicit'
+	});
+	await expect(conflictAlert).toBeVisible();
+	await expect(conflictAlert).toContainText('Your entire local draft is still in the form.');
+	await expect(page.locator('#card-name')).toHaveValue('Converted Note');
+	await expect(page.locator('#card-type')).toHaveValue('');
+	expect(patchAttempts).toBe(1);
+	expect(patchBodies[0]).toEqual({
+		name: 'Converted Note',
+		typeId: null,
+		subtypeId: null,
+		properties: {}
+	});
+	expect(patchEtags[0]).toBe('"1"');
+
+	await conflictAlert.getByRole('button', { name: 'Keep my draft' }).click();
+	await expect(conflictAlert).toBeHidden();
+	await page.getByRole('button', { name: 'Save changes' }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=updated$`));
+	await expect(page.getByRole('heading', { name: 'Converted Note', level: 1 })).toBeVisible();
+	await expect(page.getByText('Untyped Cards do not store typed properties.')).toBeVisible();
+	expect(patchAttempts).toBe(2);
+	expect(patchBodies[1]).toEqual({
+		name: 'Converted Note',
+		typeId: null,
+		subtypeId: null,
+		properties: {}
+	});
+	expect(patchEtags[1]).toBe('"1"');
+});
+
+test('Card creation chooser lists system and World templates, applies system templates, and duplicates to the World with draft preservation', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000014';
+	const world = makeWorld({ id: worldId, name: 'System Template Chooser World' });
+	const heroId = '22222222-2222-4222-8222-222222222241';
+	const charTypeId = '33333333-3333-4333-8333-333333333351';
+	const charType = makeCardType(worldId, {
+		id: charTypeId,
+		systemKey: 'character',
+		name: 'Character',
+		subtypes: [{ id: heroId, name: 'Hero', status: 'active' }],
+		propertyDefinitions: [
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false },
+			{ key: 'age', label: 'Age', kind: 'number', required: false }
+		]
+	});
+	const systemTemplateId = '57777777-7777-4777-8777-777777777781';
+	const systemBlockId = '66666666-6666-4666-8666-666666666681';
+	const worldTemplateId = '55555555-5555-4555-8555-555555555581';
+	const duplicatedTemplateId = '55555555-5555-4555-8555-555555555582';
+	const systemTemplate = makeSystemTemplate({
+		id: systemTemplateId,
+		name: 'System Investigator',
+		typeKey: 'character',
+		subtypeKey: 'hero',
+		propertyValues: { bio: 'Catalog bio', age: 37 },
+		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }],
+		version: 3
+	});
+	const makeWorldTemplate = (overrides: Partial<CardTemplate>): CardTemplate => ({
+		id: worldTemplateId,
+		worldId,
+		sourceSystemTemplateId: null,
+		sourceSystemTemplateVersion: null,
+		name: 'World Investigator',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'World bio' },
+		contentBlocks: [],
+		status: 'active',
+		createdAt: '2026-01-01T12:00:00.000Z',
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		version: 1,
+		...overrides
+	});
+	let worldTemplates = [makeWorldTemplate({})];
+	let systemListAttempts = 0;
+	let systemApplyAttempts = 0;
+	let duplicateAttempts = 0;
+	let worldApplyAttempts = 0;
+	const duplicateBodies: Record<string, unknown>[] = [];
+
+	await page.route('**/api/v1/system/card-templates**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (request.method() === 'GET' && url.pathname === '/api/v1/system/card-templates') {
+			systemListAttempts += 1;
+			if (systemListAttempts === 1) {
+				return fulfillJson(route, 503, {
+					code: 'service_unavailable',
+					message: 'System template catalog is temporarily unavailable.'
+				});
+			}
+			return fulfillJson(route, 200, { items: [systemTemplate] });
+		}
+		if (
+			request.method() === 'POST' &&
+			url.pathname === `/api/v1/system/card-templates/${systemTemplateId}/apply`
+		) {
+			expect(url.searchParams.get('worldId')).toBe(worldId);
+			systemApplyAttempts += 1;
+			if (systemApplyAttempts === 1) {
+				return fulfillJson(route, 503, {
+					code: 'service_unavailable',
+					message: 'System apply is temporarily unavailable.'
+				});
+			}
+			return fulfillJson(
+				route,
+				200,
+				{
+					templateId: systemTemplateId,
+					templateVersion: 3,
+					templateSource: 'system',
+					templateSourceSystemTemplateId: systemTemplateId,
+					templateSourceSystemTemplateVersion: 3,
+					typeId: charTypeId,
+					subtypeId: heroId,
+					properties: { bio: 'Catalog bio', age: 37 },
+					contentBlocks: [
+						{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }
+					]
+				},
+				{ etag: '"3"' }
+			);
+		}
+		return route.continue();
+	});
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [charType] },
+					{ 'x-rossete-can-create-cards': 'true', 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: worldTemplates },
+					{ 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'POST' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				duplicateAttempts += 1;
+				const body = request.postDataJSON() as Record<string, unknown>;
+				duplicateBodies.push(body);
+				if (duplicateAttempts === 1) {
+					return fulfillJson(route, 503, {
+						code: 'service_unavailable',
+						message: 'Duplicate service is temporarily unavailable.'
+					});
+				}
+				const created = makeWorldTemplate({
+					id: duplicatedTemplateId,
+					name: typeof body.name === 'string' ? body.name : '',
+					sourceSystemTemplateId:
+						typeof body.sourceSystemTemplateId === 'string' ? body.sourceSystemTemplateId : null,
+					sourceSystemTemplateVersion: 3,
+					propertyValues: (body.propertyValues ?? {}) as CardTemplate['propertyValues'],
+					contentBlocks: (body.contentBlocks ?? []) as CardTemplate['contentBlocks']
+				});
+				worldTemplates = [...worldTemplates, created];
+				return fulfillJson(route, 201, created, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'POST' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates/${duplicatedTemplateId}/apply`
+			) {
+				worldApplyAttempts += 1;
+				return fulfillJson(
+					route,
+					200,
+					{
+						templateId: duplicatedTemplateId,
+						templateVersion: 1,
+						templateSource: 'world',
+						templateSourceSystemTemplateId: systemTemplateId,
+						templateSourceSystemTemplateVersion: 3,
+						typeId: charTypeId,
+						subtypeId: heroId,
+						properties: { bio: 'Catalog bio', age: 37 },
+						contentBlocks: [
+							{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }
+						]
+					},
+					{ etag: '"1"' }
+				);
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/new`);
+	await expect(page.getByRole('heading', { name: 'Create Card', level: 1 })).toBeVisible();
+	const chooser = page.locator('#card-template-chooser');
+	const systemListAlert = page.getByRole('alert').filter({
+		hasText: 'Unable to load system Card templates.'
+	});
+	await expect(systemListAlert).toContainText(
+		'System template catalog is temporarily unavailable.'
+	);
+	await expect(chooser.locator('option')).toHaveCount(2);
+	await expect(chooser.locator('option').nth(1)).toContainText('World Investigator');
+	expect(systemListAttempts).toBe(1);
+
+	await systemListAlert.getByRole('button', { name: 'Retry system templates' }).click();
+	await expect(systemListAlert).toHaveCount(0);
+	await page.locator('#card-name').fill('System Draft');
+	await page.locator('#card-type').selectOption(charTypeId);
+	await expect(chooser.locator('option')).toHaveCount(3);
+	await expect(chooser.locator('option').nth(1)).toContainText('System Investigator');
+	await expect(chooser.locator('option').nth(1)).toContainText('System');
+	await expect(chooser.locator('option').nth(2)).toContainText('World Investigator');
+	await expect(chooser.locator('option').nth(2)).toContainText('World');
+	expect(systemListAttempts).toBe(2);
+
+	await chooser.selectOption(`system:${systemTemplateId}`);
+	const applyAlert = page.getByRole('alert').filter({
+		hasText: 'Template could not be applied.'
+	});
+	await expect(applyAlert).toContainText('System apply is temporarily unavailable.');
+	await expect(applyAlert).toContainText('Your Card draft is unchanged.');
+	await expect(page.locator('#card-name')).toHaveValue('System Draft');
+	await expect(page.locator('#card-type')).toHaveValue(charTypeId);
+	await expect(page.locator('#card-property-0')).toHaveValue('');
+	expect(systemApplyAttempts).toBe(1);
+
+	await applyAlert.getByRole('button', { name: 'Retry apply' }).click();
+	await expect(
+		page.getByText('Template "System Investigator" applied to this Card draft. System template.')
+	).toBeVisible();
+	await expect(page.locator('#card-subtype')).toHaveValue(heroId);
+	await expect(page.locator('#card-property-0')).toHaveValue('Catalog bio');
+	await expect(page.locator('#card-property-1')).toHaveValue('37');
+	await expect(page.getByText('System template block')).toBeVisible();
+	expect(systemApplyAttempts).toBe(2);
+	expect(worldApplyAttempts).toBe(0);
+
+	const chooserPanel = page.locator('section[aria-labelledby="card-template-chooser-heading"]');
+	await expect(chooserPanel.getByText('System', { exact: true })).toBeVisible();
+	const duplicateButton = chooserPanel.getByRole('button', {
+		name: 'Duplicate system template System Investigator to this World'
+	});
+	await expect(duplicateButton).toContainText('Duplicate to this World');
+	await duplicateButton.click();
+	const duplicateAlert = chooserPanel.getByRole('alert').filter({
+		hasText: 'could not be duplicated'
+	});
+	await expect(duplicateAlert).toContainText(
+		'System template "System Investigator" could not be duplicated to this World.'
+	);
+	await expect(duplicateAlert).toContainText('Duplicate service is temporarily unavailable.');
+	await expect(duplicateAlert).toContainText('Your Card draft is unchanged.');
+	await expect(page.locator('#card-name')).toHaveValue('System Draft');
+	await expect(page.locator('#card-property-0')).toHaveValue('Catalog bio');
+	expect(duplicateAttempts).toBe(1);
+
+	await duplicateButton.click();
+	await expect(
+		page.getByText(/duplicated to this World as the World custom template "System Investigator"/)
+	).toBeVisible();
+	await expect(page.locator('#card-name')).toHaveValue('System Draft');
+	await expect(page.locator('#card-property-0')).toHaveValue('Catalog bio');
+	await expect(chooser).toHaveValue(duplicatedTemplateId);
+	expect(duplicateAttempts).toBe(2);
+	expect(duplicateBodies[1]).toEqual({
+		name: 'System Investigator',
+		sourceSystemTemplateId: systemTemplateId,
+		propertyValues: { bio: 'Catalog bio', age: 37 },
+		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }]
+	});
+	expect(worldApplyAttempts).toBe(1);
+});
+
+test('System Card templates stay immutable, duplicate only after confirmation, and untyped World templates create and edit', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000015';
+	const world = makeWorld({ id: worldId, name: 'System Template Types World' });
+	const heroId = '22222222-2222-4222-8222-222222222251';
+	const charTypeId = '33333333-3333-4333-8333-333333333351';
+	const charType = makeCardType(worldId, {
+		id: charTypeId,
+		systemKey: 'character',
+		name: 'Character',
+		subtypes: [{ id: heroId, name: 'Hero', status: 'active' }],
+		propertyDefinitions: [
+			{ key: 'bio', label: 'Bio', kind: 'text', required: false },
+			{ key: 'age', label: 'Age', kind: 'number', required: false }
+		]
+	});
+	const systemTemplateId = '57777777-7777-4777-8777-777777777791';
+	const systemUntypedId = '57777777-7777-4777-8777-777777777792';
+	const systemBlockId = '66666666-6666-4666-8666-666666666691';
+	const systemUntypedBlockId = '66666666-6666-4666-8666-666666666692';
+	const existingTemplateId = '55555555-5555-4555-8555-555555555591';
+	const duplicatedTemplateId = '55555555-5555-4555-8555-555555555592';
+	const untypedTemplateId = '55555555-5555-4555-8555-555555555593';
+	const existingBlockId = '66666666-6666-4666-8666-666666666693';
+	const systemTemplate = makeSystemTemplate({
+		id: systemTemplateId,
+		name: 'System Investigator',
+		typeKey: 'character',
+		subtypeKey: 'hero',
+		propertyValues: { bio: 'Catalog bio', age: 37 },
+		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }],
+		version: 3
+	});
+	const untypedSystemTemplate = makeSystemTemplate({
+		id: systemUntypedId,
+		name: 'System Loose Notes',
+		typeKey: null,
+		subtypeKey: null,
+		propertyValues: {},
+		contentBlocks: [
+			{ id: systemUntypedBlockId, type: 'text', data: { text: 'Untyped system block' } }
+		],
+		version: 1
+	});
+	const makeWorldTemplate = (overrides: Partial<CardTemplate>): CardTemplate => ({
+		id: existingTemplateId,
+		worldId,
+		sourceSystemTemplateId: null,
+		sourceSystemTemplateVersion: null,
+		name: 'Investigator',
+		typeId: charTypeId,
+		subtypeId: heroId,
+		propertyValues: { bio: 'Observant' },
+		contentBlocks: [{ id: existingBlockId, type: 'text', data: { text: 'World block' } }],
+		status: 'active',
+		createdAt: '2026-01-01T12:00:00.000Z',
+		updatedAt: '2026-01-02T12:00:00.000Z',
+		version: 1,
+		...overrides
+	});
+	let templates: CardTemplate[] = [makeWorldTemplate({})];
+	let systemListAttempts = 0;
+	let duplicateAttempts = 0;
+	const postBodies: Record<string, unknown>[] = [];
+	const patchBodies: Record<string, unknown>[] = [];
+	const patchEtags: string[] = [];
+	const templatePathPrefix = `/api/v1/worlds/${worldId}/card-templates/`;
+
+	function templateIdFrom(url: URL): string {
+		return url.pathname.slice(templatePathPrefix.length);
+	}
+
+	await page.route('**/api/v1/system/card-templates**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (request.method() === 'GET' && url.pathname === '/api/v1/system/card-templates') {
+			systemListAttempts += 1;
+			if (systemListAttempts === 1) {
+				return fulfillJson(route, 503, {
+					code: 'service_unavailable',
+					message: 'System catalog is temporarily unavailable.'
+				});
+			}
+			return fulfillJson(route, 200, { items: [systemTemplate, untypedSystemTemplate] });
+		}
+		return route.continue();
+	});
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: [charType] },
+					{ 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(
+					route,
+					200,
+					{ items: templates },
+					{ 'x-rossete-can-manage-card-types': 'true' }
+				);
+			}
+			if (
+				request.method() === 'POST' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				postBodies.push(body);
+				if (typeof body.sourceSystemTemplateId === 'string') {
+					duplicateAttempts += 1;
+					if (duplicateAttempts === 1) {
+						return fulfillJson(route, 503, {
+							code: 'service_unavailable',
+							message: 'Duplicate service is temporarily unavailable.'
+						});
+					}
+					const created = makeWorldTemplate({
+						id: duplicatedTemplateId,
+						name: typeof body.name === 'string' ? body.name : '',
+						typeId: charTypeId,
+						subtypeId: heroId,
+						sourceSystemTemplateId: body.sourceSystemTemplateId,
+						sourceSystemTemplateVersion: systemTemplate.version,
+						propertyValues: (body.propertyValues ?? {}) as CardTemplate['propertyValues'],
+						contentBlocks: (body.contentBlocks ?? []) as CardTemplate['contentBlocks'],
+						status: 'active',
+						version: 1
+					});
+					templates = [...templates, created];
+					return fulfillJson(route, 201, created, {
+						etag: '"1"',
+						'x-rossete-can-manage-card-types': 'true'
+					});
+				}
+				const created = makeWorldTemplate({
+					id: untypedTemplateId,
+					name: typeof body.name === 'string' ? body.name : '',
+					typeId: null,
+					subtypeId: null,
+					propertyValues: (body.propertyValues ?? {}) as CardTemplate['propertyValues'],
+					contentBlocks: (body.contentBlocks ?? []) as CardTemplate['contentBlocks'],
+					status: 'active',
+					version: 1
+				});
+				templates = [...templates, created];
+				return fulfillJson(route, 201, created, {
+					etag: '"1"',
+					'x-rossete-can-manage-card-types': 'true'
+				});
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname.startsWith(templatePathPrefix) &&
+				!url.pathname.endsWith('/apply')
+			) {
+				const template = templates.find((entry) => entry.id === templateIdFrom(url));
+				if (!template) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Template not found.' });
+				}
+				return fulfillJson(route, 200, template, {
+					etag: `"${template.version}"`,
+					'x-rossete-can-manage-card-types': 'true'
+				});
+			}
+			if (request.method() === 'PATCH' && url.pathname.startsWith(templatePathPrefix)) {
+				const id = templateIdFrom(url);
+				const body = request.postDataJSON() as Record<string, unknown>;
+				patchBodies.push(body);
+				patchEtags.push(request.headers()['if-match'] ?? '');
+				const current = templates.find((entry) => entry.id === id);
+				if (!current) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Template not found.' });
+				}
+				const updated: CardTemplate = {
+					...current,
+					name: typeof body.name === 'string' ? body.name : current.name,
+					propertyValues:
+						body.propertyValues && typeof body.propertyValues === 'object'
+							? (body.propertyValues as CardTemplate['propertyValues'])
+							: current.propertyValues,
+					contentBlocks: Array.isArray(body.contentBlocks)
+						? (body.contentBlocks as CardTemplate['contentBlocks'])
+						: current.contentBlocks,
+					updatedAt: '2026-01-03T12:00:00.000Z',
+					version: current.version + 1
+				};
+				templates = templates.map((entry) => (entry.id === id ? updated : entry));
+				return fulfillJson(route, 200, updated, {
+					etag: `"${updated.version}"`,
+					'x-rossete-can-manage-card-types': 'true'
+				});
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/types`);
+	await expect(page.getByRole('heading', { name: 'Character', level: 3 })).toBeVisible();
+	const charBlock = page.locator('[aria-label="Templates for Character"]');
+	await expect(charBlock.getByText('Investigator')).toBeVisible();
+	const systemSection = page.locator('section[aria-labelledby="system-card-templates-heading"]');
+	const systemLoadAlert = systemSection.getByRole('alert');
+	await expect(systemLoadAlert).toContainText(
+		'Unable to load system Card templates. System catalog is temporarily unavailable.'
+	);
+	expect(systemListAttempts).toBe(1);
+
+	await systemLoadAlert.getByRole('button', { name: 'Retry system templates' }).click();
+	await expect(systemSection.getByRole('alert')).toHaveCount(0);
+	expect(systemListAttempts).toBe(2);
+	await expect(
+		systemSection.getByRole('heading', { name: 'System Investigator', level: 3 })
+	).toBeVisible();
+	await expect(
+		systemSection.getByRole('heading', { name: 'System Loose Notes', level: 3 })
+	).toBeVisible();
+	await expect(systemSection.getByRole('button', { name: /Edit|Archive/ })).toHaveCount(0);
+
+	const typedSystemItem = systemSection.locator('li').filter({ hasText: 'System Investigator' });
+	await expect(typedSystemItem.getByText('System', { exact: true })).toBeVisible();
+	await expect(typedSystemItem).toContainText('Version 3');
+	await expect(typedSystemItem).toContainText('Type: Character');
+	await expect(typedSystemItem).toContainText('Subtype: hero');
+	const untypedSystemItem = systemSection.locator('li').filter({ hasText: 'System Loose Notes' });
+	await expect(untypedSystemItem).toContainText('Type: Untyped');
+	await expect(untypedSystemItem).toContainText('Subtype: No subtype');
+
+	await systemSection
+		.getByRole('button', { name: 'View system template System Investigator' })
+		.click();
+	const systemViewDialog = page.getByRole('dialog');
+	await expect(systemViewDialog).toBeVisible();
+	await expect(systemViewDialog).toContainText('Version 3');
+	await expect(systemViewDialog).toContainText('Type: Character');
+	await expect(systemViewDialog).toContainText('Subtype: hero');
+	await expect(systemViewDialog.getByText('Catalog bio')).toBeVisible();
+	await expect(systemViewDialog.getByText('System template block')).toBeVisible();
+	await systemViewDialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+	await expect(systemViewDialog).toBeHidden();
+
+	const duplicateButton = systemSection.getByRole('button', {
+		name: 'Duplicate system template System Investigator to this World'
+	});
+	await expect(duplicateButton).toContainText('Duplicate to this World');
+	await duplicateButton.click();
+	const duplicateAlert = systemSection.getByRole('alert');
+	await expect(duplicateAlert).toContainText(
+		'Unable to duplicate system template "System Investigator". Duplicate service is temporarily unavailable.'
+	);
+	await expect(page.getByRole('heading', { name: 'Edit System Investigator' })).toHaveCount(0);
+	await expect(page.getByRole('heading', { name: 'Create Card template' })).toHaveCount(0);
+	expect(duplicateAttempts).toBe(1);
+	expect(postBodies).toHaveLength(1);
+
+	await duplicateButton.click();
+	await expect(page.getByRole('heading', { name: 'Edit System Investigator' })).toBeVisible();
+	await expect(
+		page.getByText(
+			'Duplicated from system template "System Investigator". Edit the World template and save to customize it.'
+		)
+	).toBeVisible();
+	await expect(page.locator('#card-template-type')).toHaveValue(charTypeId);
+	await expect(page.locator('#card-template-type')).toBeDisabled();
+	await expect(page.locator('#card-template-subtype')).toHaveValue(heroId);
+	await expect(page.locator('#card-template-name')).toHaveValue('System Investigator');
+	await expect(
+		page.getByText(
+			'System template "System Investigator" duplicated as "System Investigator" in this World.'
+		)
+	).toBeVisible();
+	expect(duplicateAttempts).toBe(2);
+	expect(postBodies[1]).toEqual({
+		name: 'System Investigator',
+		sourceSystemTemplateId: systemTemplateId,
+		propertyValues: { bio: 'Catalog bio', age: 37 },
+		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }]
+	});
+
+	await page.locator('#card-template-name').fill('World Investigator Copy');
+	await page.getByRole('button', { name: 'Save Card template' }).click();
+	await expect(page.getByText('Card template "World Investigator Copy" updated.')).toBeVisible();
+	expect(patchBodies[0]).toEqual({ name: 'World Investigator Copy' });
+	expect(patchEtags[0]).toBe('"1"');
+	await expect(charBlock.getByText('World Investigator Copy')).toBeVisible();
+
+	const untypedSection = page.locator('section[aria-labelledby="untyped-card-templates-heading"]');
+	await expect(untypedSection.getByText(/No active untyped templates yet/)).toBeVisible();
+	await untypedSection.getByRole('button', { name: 'Create a new untyped Card template' }).click();
+	await expect(page.getByRole('heading', { name: 'Create Card template' })).toBeVisible();
+	await expect(page.getByText('Create a reusable untyped template for this World.')).toBeVisible();
+	await expect(page.locator('#card-template-type')).toHaveValue('');
+	await expect(page.locator('#card-template-type option:checked')).toHaveText('No type');
+	await expect(page.locator('#card-template-subtype')).toHaveCount(0);
+	await expect(page.locator('#template-property-0')).toHaveCount(0);
+	await expect(page.getByText('Untyped templates have no subtype.')).toBeVisible();
+	await page.locator('#card-template-name').fill('World Loose Notes');
+	await page.getByRole('button', { name: 'Add content block' }).click();
+	const blockEditor = page.getByRole('group', { name: 'Add content block' });
+	await blockEditor.getByLabel('Text content').fill('Untyped template block');
+	await blockEditor.getByRole('button', { name: 'Add block' }).click();
+	await page.getByRole('button', { name: 'Create Card template' }).click();
+	await expect(
+		page.getByText('Card template "World Loose Notes" created as an untyped template.')
+	).toBeVisible();
+	expect(postBodies).toHaveLength(3);
+	expect(postBodies[2]).toMatchObject({
+		name: 'World Loose Notes',
+		typeId: null,
+		subtypeId: null,
+		propertyValues: {}
+	});
+	expect(postBodies[2]).not.toHaveProperty('sourceSystemTemplateId');
+	const untypedBlocks = postBodies[2].contentBlocks as {
+		type: string;
+		data: Record<string, unknown>;
+	}[];
+	expect(untypedBlocks).toHaveLength(1);
+	expect(untypedBlocks[0]).toMatchObject({
+		type: 'text',
+		data: { text: 'Untyped template block' }
+	});
+	await expect(
+		untypedSection.getByRole('heading', { name: 'World Loose Notes', level: 3 })
+	).toBeVisible();
+	const untypedItem = untypedSection.locator('li').filter({ hasText: 'World Loose Notes' });
+	await expect(untypedItem.getByText('World', { exact: true })).toBeVisible();
+	await expect(untypedItem).toContainText('Type: Untyped');
+	await expect(untypedItem).toContainText('Default subtype: No subtype');
+
+	await untypedSection.getByRole('button', { name: 'Edit template World Loose Notes' }).click();
+	await expect(page.getByRole('heading', { name: 'Edit World Loose Notes' })).toBeVisible();
+	await expect(page.locator('#card-template-name')).toHaveValue('World Loose Notes');
+	await expect(page.locator('#card-template-type')).toHaveValue('');
+	await expect(page.locator('#card-template-type')).toBeDisabled();
+	await expect(page.locator('#card-template-subtype')).toHaveCount(0);
+	await expect(page.locator('#template-property-0')).toHaveCount(0);
+	await expect(
+		page.getByText('Editing version 1 with base version "1" for an untyped template.')
+	).toBeVisible();
+	await page.locator('#card-template-name').fill('World Loose Notes Revised');
+	await page.getByRole('button', { name: 'Save Card template' }).click();
+	await expect(page.getByText('Card template "World Loose Notes Revised" updated.')).toBeVisible();
+	expect(patchBodies[1]).toEqual({ name: 'World Loose Notes Revised' });
+	expect(patchEtags[1]).toBe('"1"');
+	await expect(
+		untypedSection.getByRole('heading', { name: 'World Loose Notes Revised', level: 3 })
+	).toBeVisible();
+});
+
+test('Cover image picker selects, previews, replaces, uploads, removes, and submits ROS-025 media without raw IDs', async ({
+	page,
+	context
+}) => {
+	await loginSuperAdmin(page, context);
+	const worldId = '10000000-1000-4000-8000-100000000016';
+	const world = makeWorld({ id: worldId, name: 'Cover Picker World' });
+	const type = makeCardType(worldId);
+	const cardId = '4bbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+	const harborId = '66666666-6666-4666-8666-666666666701';
+	const fieldId = '66666666-6666-4666-8666-666666666702';
+	const uploadedId = '66666666-6666-4666-8666-666666666703';
+	const harborAsset = makeMediaAsset(worldId, {
+		id: harborId,
+		name: 'Harbor Map',
+		width: 1200,
+		height: 800
+	});
+	const fieldAsset = makeMediaAsset(worldId, {
+		id: fieldId,
+		name: 'Field Sketch',
+		width: 640,
+		height: 480
+	});
+	const uploadedAsset = makeMediaAsset(worldId, {
+		id: uploadedId,
+		name: 'Uploaded Map',
+		width: 800,
+		height: 600,
+		originalFilename: 'uploaded.png'
+	});
+	const mediaBase = `/api/v1/worlds/${worldId}/media`;
+	let uploadedAvailable = false;
+	const previewDetailIds = new Set<string>();
+	const previewContentIds = new Set<string>();
+	let uploadAttempts = 0;
+	const uploadKeys: string[] = [];
+	let currentCard: Card | null = null;
+	const cardPostBodies: Record<string, unknown>[] = [];
+
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/card-types`) {
+				return fulfillJson(route, 200, { items: [type] }, { 'x-rossete-can-create-cards': 'true' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
+			) {
+				return fulfillJson(route, 200, { items: [] });
+			}
+			if (request.method() === 'GET' && url.pathname === mediaBase) {
+				const query = (url.searchParams.get('query') ?? '').trim().toLowerCase();
+				const available = [harborAsset, fieldAsset, ...(uploadedAvailable ? [uploadedAsset] : [])];
+				const items = query
+					? available.filter((asset) => asset.name.toLowerCase().includes(query))
+					: available;
+				return fulfillJson(
+					route,
+					200,
+					{ items, nextCursor: null },
+					{ 'x-rossete-can-manage-media': 'true' }
+				);
+			}
+			if (request.method() === 'POST' && url.pathname === mediaBase) {
+				uploadAttempts += 1;
+				uploadKeys.push(request.headers()['idempotency-key'] ?? '');
+				if (uploadAttempts === 1) {
+					return fulfillJson(route, 503, {
+						code: 'service_unavailable',
+						message: 'Media upload is temporarily unavailable.'
+					});
+				}
+				uploadedAvailable = true;
+				return fulfillJson(route, 201, uploadedAsset, { etag: '"1"' });
+			}
+			if (request.method() === 'GET' && url.pathname.startsWith(`${mediaBase}/`)) {
+				const rest = url.pathname.slice(mediaBase.length + 1);
+				if (rest.endsWith('/content')) {
+					const mediaId = rest.slice(0, -'/content'.length);
+					const exists = [harborAsset, fieldAsset, uploadedAsset].some(
+						(asset) => asset.id === mediaId
+					);
+					if (!exists) {
+						return fulfillJson(route, 404, { code: 'not_found', message: 'Media not found.' });
+					}
+					previewContentIds.add(mediaId);
+					return fulfillMediaContent(route);
+				}
+				const asset = [harborAsset, fieldAsset, uploadedAsset].find((entry) => entry.id === rest);
+				if (!asset || (asset.id === uploadedId && !uploadedAvailable)) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Media not found.' });
+				}
+				previewDetailIds.add(asset.id);
+				return fulfillJson(route, 200, asset, { etag: '"1"' });
+			}
+			if (request.method() === 'POST' && url.pathname === `/api/v1/worlds/${worldId}/cards`) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				cardPostBodies.push(body);
+				currentCard = makeCard(worldId, {
+					id: cardId,
+					name: typeof body.name === 'string' ? body.name : '',
+					aliases: Array.isArray(body.aliases) ? (body.aliases as string[]) : [],
+					typeId: null,
+					subtypeId: null,
+					properties: (body.properties ?? {}) as Card['properties'],
+					coverImage: (body.coverImage ?? null) as Card['coverImage'],
+					contentBlocks: (body.contentBlocks ?? []) as Card['contentBlocks'],
+					version: 1
+				});
+				return fulfillJson(route, 201, currentCard, { etag: '"1"' });
+			}
+			if (
+				request.method() === 'GET' &&
+				url.pathname === `/api/v1/worlds/${worldId}/cards/${cardId}`
+			) {
+				if (!currentCard) {
+					return fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' });
+				}
+				return fulfillJson(route, 200, currentCard, { etag: '"1"' });
+			}
+			return route.continue();
+		}
+	);
+
+	await page.goto(`/worlds/${worldId}/cards/new`);
+	await expect(page.getByRole('heading', { name: 'Create Card', level: 1 })).toBeVisible();
+	await expect(page.locator('#card-cover-media')).toHaveCount(0);
+	await expect(page.getByRole('img', { name: 'Cover preview' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Choose cover image' })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Choose cover image' }).click();
+	const pickerDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await expect(pickerDialog.getByRole('button', { name: /Harbor Map/ })).toBeVisible();
+	await expect(pickerDialog.getByRole('button', { name: /Field Sketch/ })).toBeVisible();
+	await pickerDialog.getByRole('button', { name: /Harbor Map/ }).click();
+	await expect(pickerDialog).toBeHidden();
+	await expect(page.getByRole('img', { name: 'Cover preview' })).toBeVisible();
+	await expect(page.getByText('Harbor Map · 1200 × 800')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Replace cover image' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Remove cover image' })).toBeVisible();
+	expect(previewDetailIds.has(harborId)).toBe(true);
+	expect(previewContentIds.has(harborId)).toBe(true);
+	await page.locator('#card-cover-rotation').selectOption('90');
+
+	await page.getByRole('button', { name: 'Replace cover image' }).click();
+	const replaceDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await expect(replaceDialog.getByRole('button', { name: /Harbor Map/ })).toBeVisible();
+	await replaceDialog.locator('#cover-media-search').fill('Field');
+	await replaceDialog.getByRole('button', { name: 'Search media' }).click();
+	await expect(replaceDialog.getByRole('button', { name: /Field Sketch/ })).toBeVisible();
+	await expect(replaceDialog.getByRole('button', { name: /Harbor Map/ })).toHaveCount(0);
+	await replaceDialog.getByRole('button', { name: /Field Sketch/ }).click();
+	await expect(replaceDialog).toBeHidden();
+	await expect(page.getByText('Field Sketch · 640 × 480')).toBeVisible();
+	await expect(page.locator('#card-cover-rotation')).toHaveValue('0');
+	await expect(page.getByLabel('Add crop metadata')).not.toBeChecked();
+
+	await page.getByRole('button', { name: 'Replace cover image' }).click();
+	const uploadDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await expect(uploadDialog.locator('#cover-media-upload')).toBeVisible();
+	await uploadDialog.locator('#cover-media-upload').setInputFiles({
+		name: 'uploaded.png',
+		mimeType: 'image/png',
+		buffer: TINY_PNG
+	});
+	await uploadDialog.getByRole('button', { name: 'Upload image' }).click();
+	await expect(uploadDialog.getByRole('alert')).toContainText(
+		'Media upload is temporarily unavailable.'
+	);
+	await expect(uploadDialog).toBeVisible();
+	await expect(page.getByText('Field Sketch · 640 × 480')).toBeVisible();
+	await uploadDialog.getByRole('button', { name: 'Upload image' }).click();
+	await expect(uploadDialog).toBeHidden();
+	await expect(page.getByText('Uploaded Map · 800 × 600')).toBeVisible();
+	expect(uploadAttempts).toBe(2);
+	expect(uploadKeys).toHaveLength(2);
+	expect(uploadKeys[0]).toBeTruthy();
+	expect(previewDetailIds.has(uploadedId)).toBe(true);
+	expect(previewContentIds.has(uploadedId)).toBe(true);
+
+	await page.getByRole('button', { name: 'Remove cover image' }).click();
+	await expect(page.getByRole('img', { name: 'Cover preview' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Replace cover image' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Choose cover image' })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Choose cover image' }).click();
+	const finalDialog = page.getByRole('dialog', { name: 'Choose cover image' });
+	await finalDialog.locator('#cover-media-search').fill('Uploaded');
+	await finalDialog.getByRole('button', { name: 'Search media' }).click();
+	await finalDialog.getByRole('button', { name: /Uploaded Map/ }).click();
+	await expect(finalDialog).toBeHidden();
+	await expect(page.getByText('Uploaded Map · 800 × 600')).toBeVisible();
+	await page.locator('#card-cover-rotation').selectOption('270');
+	await page.getByLabel('Add crop metadata').check();
+	await expect(page.locator('#card-crop-x')).toBeVisible();
+	await page.locator('#card-crop-x').fill('0.1');
+	await page.locator('#card-crop-y').fill('0.2');
+	await page.locator('#card-crop-width').fill('0.5');
+	await page.locator('#card-crop-height').fill('0.4');
+
+	await page.locator('#card-name').fill('Cover Picker Draft');
+	await page.getByRole('button', { name: 'Create Card', exact: true }).click();
+	await expect(page).toHaveURL(new RegExp(`/worlds/${worldId}/cards/${cardId}\\?notice=created$`));
+	await expect(page.getByRole('heading', { name: 'Cover Picker Draft', level: 1 })).toBeVisible();
+	expect(cardPostBodies).toHaveLength(1);
+	expect(cardPostBodies[0]).toMatchObject({
+		name: 'Cover Picker Draft',
+		typeId: null,
+		subtypeId: null,
+		properties: {},
+		coverImage: {
+			mediaId: uploadedId,
+			rotation: 270,
+			crop: { x: 0.1, y: 0.2, width: 0.5, height: 0.4 }
+		}
+	});
 });

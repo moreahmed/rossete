@@ -37,6 +37,7 @@ export interface CardSubtypeInput {
 export interface CardType {
 	id: string;
 	worldId: string;
+	systemKey: string | null;
 	name: string;
 	subtypes: CardSubtype[];
 	propertyDefinitions: CardPropertyDefinition[];
@@ -63,8 +64,10 @@ export type CardTemplateStatus = 'active' | 'archived';
 export interface CardTemplate {
 	id: string;
 	worldId: string;
+	sourceSystemTemplateId: string | null;
+	sourceSystemTemplateVersion: number | null;
 	name: string;
-	typeId: string;
+	typeId: string | null;
 	subtypeId: string | null;
 	propertyValues: Record<string, CardPropertyValue>;
 	contentBlocks: ContentBlock[];
@@ -74,10 +77,21 @@ export interface CardTemplate {
 	version: number;
 }
 
+export interface SystemCardTemplate {
+	id: string;
+	name: string;
+	typeKey: string | null;
+	subtypeKey: string | null;
+	propertyValues: Record<string, CardPropertyValue>;
+	contentBlocks: ContentBlock[];
+	version: number;
+}
+
 export interface CreateCardTemplateRequest {
 	name: string;
-	typeId: string;
+	typeId?: string | null;
 	subtypeId?: string | null;
+	sourceSystemTemplateId?: string;
 	propertyValues?: Record<string, CardPropertyValue>;
 	contentBlocks?: ContentBlock[];
 }
@@ -95,6 +109,18 @@ export interface ListCardTemplatesParams {
 	includeArchived?: boolean;
 }
 
+export interface ListSystemCardTemplatesParams {
+	typeKey?: string;
+}
+
+export interface ApplySystemCardTemplateParams {
+	worldId: string;
+}
+
+export interface SystemCardTemplateListResult {
+	items: SystemCardTemplate[];
+}
+
 export interface CardTemplateResult {
 	template: CardTemplate;
 	etag: string | null;
@@ -109,7 +135,10 @@ export interface CardTemplateListResult {
 export interface CardTemplateApplyResult {
 	templateId: string;
 	templateVersion: number;
-	typeId: string;
+	templateSource: 'system' | 'world';
+	templateSourceSystemTemplateId: string | null;
+	templateSourceSystemTemplateVersion: number | null;
+	typeId: string | null;
 	subtypeId: string | null;
 	properties: Record<string, CardPropertyValue>;
 	contentBlocks: ContentBlock[];
@@ -119,6 +148,11 @@ export interface CardTemplateApplyResponse {
 	apply: CardTemplateApplyResult;
 	etag: string | null;
 	capabilities: CardCapabilities;
+}
+
+export interface SystemCardTemplateApplyResponse {
+	apply: CardTemplateApplyResult;
+	etag: string | null;
 }
 
 export interface CardReference {
@@ -152,7 +186,7 @@ export interface Card {
 	parentDocumentId?: string | null;
 	name: string;
 	aliases: string[];
-	typeId: string;
+	typeId: string | null;
 	subtypeId?: string | null;
 	coverImage?: CoverImage | null;
 	properties: Record<string, CardPropertyValue>;
@@ -170,7 +204,7 @@ export interface CreateCardRequest {
 	parentDocumentId?: string | null;
 	name: string;
 	aliases?: string[];
-	typeId: string;
+	typeId: string | null;
 	subtypeId?: string | null;
 	coverImage?: CoverImage | null;
 	properties?: Record<string, CardPropertyValue>;
@@ -181,7 +215,7 @@ export interface UpdateCardRequest {
 	parentDocumentId?: string | null;
 	name?: string;
 	aliases?: string[];
-	typeId?: string;
+	typeId?: string | null;
 	subtypeId?: string | null;
 	coverImage?: CoverImage | null;
 	properties?: Record<string, CardPropertyValue>;
@@ -385,6 +419,10 @@ function cardTypesPath(worldId: string): string {
 
 function cardTemplatesPath(worldId: string): string {
 	return `${BASE_PATH}/${encodeURIComponent(worldId)}/card-templates`;
+}
+
+function systemCardTemplatesPath(): string {
+	return '/api/v1/system/card-templates';
 }
 
 export function etagForCard(card: Card, etag?: string | null): string {
@@ -720,6 +758,38 @@ export async function applyCardTemplate(
 		apply: result.data,
 		etag: result.etag,
 		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function listSystemCardTemplates(
+	params: ListSystemCardTemplatesParams = {},
+	signal?: AbortSignal
+): Promise<SystemCardTemplateListResult> {
+	const search = new URLSearchParams();
+	if (params.typeKey?.trim()) search.set('typeKey', params.typeKey.trim());
+	const suffix = search.toString() ? `?${search.toString()}` : '';
+	const result = await request<{ items: SystemCardTemplate[] }>(
+		`${systemCardTemplatesPath()}${suffix}`,
+		{ signal }
+	);
+	return {
+		items: Array.isArray(result.data.items) ? result.data.items : []
+	};
+}
+
+export async function applySystemCardTemplate(
+	templateId: string,
+	params: ApplySystemCardTemplateParams
+): Promise<SystemCardTemplateApplyResponse> {
+	const search = new URLSearchParams();
+	search.set('worldId', params.worldId);
+	const result = await request<CardTemplateApplyResult>(
+		`${systemCardTemplatesPath()}/${encodeURIComponent(templateId)}/apply?${search.toString()}`,
+		{ method: 'POST' }
+	);
+	return {
+		apply: result.data,
+		etag: result.etag
 	};
 }
 

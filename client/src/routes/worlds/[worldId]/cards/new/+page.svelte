@@ -6,12 +6,16 @@
 	import {
 		CardApiError,
 		applyCardTemplate,
+		applySystemCardTemplate,
 		createCard,
+		createCardTemplate,
 		generateUuid,
 		listCardTemplates,
 		listCardTypes,
+		listSystemCardTemplates,
 		type CardTemplate,
-		type CardType
+		type CardType,
+		type SystemCardTemplate
 	} from '#lib/api/cards.ts';
 	import { getWorld, type World } from '#lib/api/worlds.ts';
 	import {
@@ -28,7 +32,13 @@
 		toCardPageError,
 		type PageErrorState
 	} from '#lib/cards/errors.ts';
-	import { cloneContentBlocks, templatePropertyValueToForm } from '#lib/cards/templates.ts';
+	import {
+		buildDuplicateSystemCardTemplateRequest,
+		cardTemplateSelectionKey,
+		cloneContentBlocks,
+		templatePropertyValueToForm,
+		type CardTemplateSelection
+	} from '#lib/cards/templates.ts';
 	import {
 		buildCreateCardInput,
 		emptyCardForm,
@@ -53,14 +63,19 @@
 	let templates = $state<CardTemplate[]>([]);
 	let templatesLoading = $state(false);
 	let templateLoadError = $state<string | null>(null);
+	let systemTemplates = $state<SystemCardTemplate[]>([]);
+	let systemTemplatesLoading = $state(false);
+	let systemTemplateLoadError = $state<string | null>(null);
 	let selectedTemplateId = $state('');
 	let appliedTemplateId = $state('');
 	let appliedTemplateName = $state('');
 	let applyingTemplateId = $state<string | null>(null);
 	let applyError = $state<string | null>(null);
 	let applyErrorRetryable = $state(false);
-	let lastAttemptedTemplateId = $state('');
+	let lastAttemptedSelection = $state<CardTemplateSelection | null>(null);
 	let applyNotice = $state<string | null>(null);
+	let duplicatingSystemTemplateId = $state<string | null>(null);
+	let duplicateError = $state<string | null>(null);
 
 	let form = $state<CardFormValues>(emptyCardForm());
 	let errors = $state<Record<string, string>>({});
@@ -126,8 +141,21 @@
 		applyingTemplateId = null;
 		applyError = null;
 		applyErrorRetryable = false;
-		lastAttemptedTemplateId = '';
+		lastAttemptedSelection = null;
 		applyNotice = null;
+		duplicateError = null;
+	}
+
+	function resolveAppliedTemplateName() {
+		if (!appliedTemplateId || appliedTemplateName) return;
+		if (appliedTemplateId.startsWith('system:')) {
+			const id = appliedTemplateId.slice('system:'.length);
+			const match = systemTemplates.find((template) => template.id === id);
+			if (match) appliedTemplateName = match.name;
+			return;
+		}
+		const match = templates.find((template) => template.id === appliedTemplateId);
+		if (match) appliedTemplateName = match.name;
 	}
 
 	async function loadTemplates(id: string, seq = requestSeq) {
@@ -137,6 +165,8 @@
 			const result = await listCardTemplates(id);
 			if (seq !== requestSeq) return;
 			templates = result.items;
+			templateLoadError = null;
+			resolveAppliedTemplateName();
 		} catch (error) {
 			if (seq !== requestSeq) return;
 			templates = [];
@@ -146,43 +176,70 @@
 		}
 	}
 
-	async function applyTemplate(template: CardTemplate) {
+	async function loadSystemTemplates(id: string, seq = requestSeq) {
+		if (!id) return;
+		systemTemplatesLoading = true;
+		systemTemplateLoadError = null;
+		try {
+			const result = await listSystemCardTemplates();
+			if (seq !== requestSeq) return;
+			systemTemplates = result.items;
+			systemTemplateLoadError = null;
+			resolveAppliedTemplateName();
+		} catch (error) {
+			if (seq !== requestSeq) return;
+			systemTemplates = [];
+			systemTemplateLoadError = `Unable to load system Card templates. ${cardErrorText(error)}`;
+		} finally {
+			if (seq === requestSeq) systemTemplatesLoading = false;
+		}
+	}
+
+	async function applyTemplate(selection: CardTemplateSelection) {
 		if (!worldId || applyingTemplateId) return;
+		const selectionKey = cardTemplateSelectionKey(selection);
+		const template = selection.template;
+		const sourceLabel = selection.source === 'system' ? 'System' : 'World';
 		applyError = null;
 		applyErrorRetryable = false;
 		applyNotice = null;
-		lastAttemptedTemplateId = template.id;
-		selectedTemplateId = template.id;
-		applyingTemplateId = template.id;
+		lastAttemptedSelection = selection;
+		selectedTemplateId = selectionKey;
+		applyingTemplateId = selectionKey;
 		try {
-			const result = await applyCardTemplate(worldId, template.id);
-			const seeded = result.apply;
-			const targetType = cardTypes.find((type) => type.id === seeded.typeId) ?? null;
+			const result =
+				selection.source === 'system'
+					? await applySystemCardTemplate(template.id, { worldId })
+					: await applyCardTemplate(worldId, template.id);
+			const apply = result.apply;
+			const targetType = apply.typeId
+				? (cardTypes.find((type) => type.id === apply.typeId) ?? null)
+				: null;
 			const nextProperties: Record<string, string> = {};
-			for (const definition of targetType?.propertyDefinitions ?? []) {
-				nextProperties[definition.key] = '';
-			}
-			for (const [key, value] of Object.entries(seeded.properties ?? {})) {
-				nextProperties[key] = templatePropertyValueToForm(value);
+			if (apply.typeId) {
+				for (const definition of targetType?.propertyDefinitions ?? []) {
+					nextProperties[definition.key] = '';
+				}
+				for (const [key, value] of Object.entries(apply.properties ?? {})) {
+					nextProperties[key] = templatePropertyValueToForm(value);
+				}
 			}
 			form = {
 				...form,
-				typeId: seeded.typeId,
-				subtypeId: seeded.subtypeId ?? '',
+				typeId: apply.typeId ?? '',
+				subtypeId: apply.subtypeId ?? '',
 				properties: nextProperties,
-				contentBlocks: cloneContentBlocks(seeded.contentBlocks ?? [])
+				contentBlocks: cloneContentBlocks(apply.contentBlocks ?? [])
 			};
 			errors = {};
-			appliedTemplateId = template.id;
-			selectedTemplateId = template.id;
+			appliedTemplateId = selectionKey;
+			selectedTemplateId = selectionKey;
 			appliedTemplateName = template.name;
-			applyNotice = `Template "${template.name}" applied to this Card draft. Review and edit the values before creating the Card.`;
+			applyNotice = `Template "${template.name}" applied to this Card draft. ${sourceLabel} template. Review and edit the values before creating the Card.`;
 			await persistDraft(draftPending);
 		} catch (error) {
 			selectedTemplateId = appliedTemplateId;
-			applyError = isCardOfflineError(error)
-				? `Template could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`
-				: `Template "${template.name}" could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`;
+			applyError = `Template could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`;
 			applyErrorRetryable =
 				isCardOfflineError(error) || (error instanceof CardApiError && error.status >= 500);
 		} finally {
@@ -190,22 +247,49 @@
 		}
 	}
 
-	function handleTemplateSelect(template: CardTemplate | null) {
-		if (!template) {
+	function handleTemplateSelect(selection: CardTemplateSelection | null) {
+		if (!selection) {
 			selectedTemplateId = '';
 			appliedTemplateId = '';
 			appliedTemplateName = '';
 			applyError = null;
 			applyErrorRetryable = false;
 			applyNotice = null;
+			lastAttemptedSelection = null;
 			return;
 		}
-		void applyTemplate(template);
+		void applyTemplate(selection);
 	}
 
 	function retryApplyTemplate() {
-		const template = templates.find((entry) => entry.id === lastAttemptedTemplateId) ?? null;
-		if (template) void applyTemplate(template);
+		if (lastAttemptedSelection) void applyTemplate(lastAttemptedSelection);
+	}
+
+	async function duplicateSystemTemplate(template: SystemCardTemplate) {
+		if (!worldId || duplicatingSystemTemplateId) return;
+		duplicatingSystemTemplateId = template.id;
+		duplicateError = null;
+		try {
+			const result = await createCardTemplate(
+				worldId,
+				buildDuplicateSystemCardTemplateRequest(template, template.name)
+			);
+			const created = result.template;
+			templates = [...templates, created];
+			applyNotice = `System template "${template.name}" was duplicated to this World as the World custom template "${created.name}".`;
+			await applyTemplate({ source: 'world', template: created });
+			if (!applyError) {
+				applyNotice = `System template "${template.name}" was duplicated to this World as the World custom template "${created.name}" and applied to this Card draft. Review and edit the values before creating the Card.`;
+			}
+		} catch (error) {
+			duplicateError = `System template "${template.name}" could not be duplicated to this World. ${cardErrorText(error)} Your Card draft is unchanged.`;
+		} finally {
+			duplicatingSystemTemplateId = null;
+		}
+	}
+
+	function handleDuplicateSystemTemplate(template: SystemCardTemplate) {
+		void duplicateSystemTemplate(template);
 	}
 
 	function retryLoadTemplates() {
@@ -213,11 +297,17 @@
 		void loadTemplates(worldId);
 	}
 
+	function retryLoadSystemTemplates() {
+		if (!worldId) return;
+		void loadSystemTemplates(worldId);
+	}
+
 	function resetMessages() {
 		generalError = null;
 		conflictMessage = null;
 		draftCopied = false;
 		draftCopyError = null;
+		duplicateError = null;
 	}
 
 	async function loadPage(id: string) {
@@ -235,12 +325,17 @@
 		templates = [];
 		templatesLoading = true;
 		templateLoadError = null;
+		systemTemplates = [];
+		systemTemplatesLoading = true;
+		systemTemplateLoadError = null;
+		duplicatingSystemTemplateId = null;
 		clearTemplateSelectionState();
 		form = emptyCardForm();
 		errors = {};
 		resetMessages();
 		idempotencyKey = generateUuid();
 		void loadTemplates(id, seq);
+		void loadSystemTemplates(id, seq);
 		try {
 			const [worldResult, typesResult] = await Promise.all([getWorld(id), listCardTypes(id)]);
 			if (seq !== requestSeq) return;
@@ -261,6 +356,7 @@
 					if (saved.templateId) {
 						selectedTemplateId = saved.templateId;
 						appliedTemplateId = saved.templateId;
+						resolveAppliedTemplateName();
 					}
 					if (draftPending) {
 						generalError =
@@ -339,12 +435,6 @@
 			await persistDraft(draftPending);
 			return;
 		}
-		if (!activeType) {
-			errors = { ...clientErrors, typeId: 'Choose an active Card type.' };
-			await persistDraft(draftPending);
-			return;
-		}
-
 		await persistDraft(draftPending);
 		saving = true;
 		try {
@@ -365,7 +455,7 @@
 			if (error instanceof CardApiError) {
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
-					activeType.propertyDefinitions ?? []
+					activeType?.propertyDefinitions ?? []
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {
@@ -420,8 +510,9 @@
 			<p class="text-xs font-semibold tracking-[0.18em] text-primary uppercase">Cards</p>
 			<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">Create Card</h1>
 			<p class="mt-2 text-sm leading-6 text-muted-foreground">
-				Create a canonical, typed Card in {world?.name ?? 'this World'}. Fields are validated
-				against the selected Card type and the registered content block schemas.
+				Create a canonical, typed or untyped Card in {world?.name ?? 'this World'}. Fields are
+				validated against the selected Card type's property definitions (when a type is selected)
+				and the registered content block schemas.
 			</p>
 		</div>
 		<a
@@ -578,7 +669,7 @@
 					{#if appliedTemplateName}
 						<span class="block text-xs text-muted-foreground">
 							Applied template: {appliedTemplateName}. Changing the Card type clears this selection;
-							the subtype remains editable independently.
+							the subtype remains editable.
 						</span>
 					{/if}
 				</div>
@@ -587,17 +678,24 @@
 			<CardTemplateChooser
 				{cardTypes}
 				{templates}
+				{systemTemplates}
 				selectedTypeId={form.typeId}
 				{selectedTemplateId}
 				loading={templatesLoading}
+				systemLoading={systemTemplatesLoading}
 				loadError={templateLoadError}
+				systemLoadError={systemTemplateLoadError}
 				applyingId={applyingTemplateId}
 				{applyError}
 				{applyErrorRetryable}
+				duplicating={Boolean(duplicatingSystemTemplateId)}
+				{duplicateError}
 				disabled={saving || permissionDenied}
 				onRetryLoad={retryLoadTemplates}
+				onRetrySystemLoad={retryLoadSystemTemplates}
 				onRetryApply={retryApplyTemplate}
 				onSelect={handleTemplateSelect}
+				onDuplicateSystemTemplate={handleDuplicateSystemTemplate}
 			/>
 
 			<CardFormFields

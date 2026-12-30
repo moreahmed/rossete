@@ -134,7 +134,12 @@
 		};
 	}
 
-	async function ensureCardTypeDefinition(id: string, targetCard: Card, seq: number) {
+	async function ensureCardTypeDefinition(
+		id: string,
+		targetCard: Card,
+		seq: number
+	): Promise<void> {
+		if (!targetCard.typeId) return;
 		const listed = cardTypes.find((entry) => entry.id === targetCard.typeId);
 		const missingSubtype =
 			Boolean(targetCard.subtypeId) &&
@@ -356,11 +361,6 @@
 			await persistDraft(draftPending);
 			return;
 		}
-		if (!activeType) {
-			errors = { ...clientErrors, typeId: 'Choose an active Card type.' };
-			await persistDraft(draftPending);
-			return;
-		}
 
 		const patch = buildUpdateCardPatch(form, card, activeType);
 		if (Object.keys(patch).length === 0) {
@@ -379,7 +379,7 @@
 			if (error instanceof CardApiError) {
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
-					activeType.propertyDefinitions ?? []
+					activeType?.propertyDefinitions ?? []
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {
