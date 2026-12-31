@@ -1,0 +1,89 @@
+openapi: 3.1.0
+info:
+  title: Rossete Card Mention Content Schema
+  version: 1.0.0
+  description: >-
+    ROS-012 defines the structured inline Card mention node embedded in the
+    Tiptap/ProseMirror JSON content of a ROS-010 text block. It adds no HTTP
+    endpoints. Card search and lookup remain owned by ROS-004; persistence,
+    document permissions, and optimistic concurrency remain owned by ROS-010.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths: {}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    CardMentionNode:
+      type: object
+      additionalProperties: false
+      required: [type, attrs]
+      properties:
+        type:
+          type: string
+          const: cardMention
+        attrs:
+          $ref: '#/components/schemas/CardMentionAttributes'
+      description: >-
+        Inline atomic Tiptap/ProseMirror node. It has no child content and is
+        not a generic hyperlink or plain-text token.
+      example:
+        type: cardMention
+        attrs:
+          cardId: 00000000-0000-4000-8000-000000000001
+          label: Queen Alys
+    CardMentionAttributes:
+      type: object
+      additionalProperties: false
+      required: [cardId, label]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+          description: Immutable canonical ID of a Card in the parent document's World.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            Trimmed display-name snapshot used for offline and unavailable
+            fallback rendering. Current authorized Card name takes precedence.
+    CardMentionTextNode:
+      type: object
+      additionalProperties: false
+      required: [type, attrs]
+      properties:
+        type:
+          const: cardMention
+        attrs:
+          $ref: '#/components/schemas/CardMentionAttributes'
+      description: >-
+        The node is inline, atomic, selectable, and non-editable. A user
+        changes its target by removing and inserting a new mention.
+    CardMentionValidation:
+      type: object
+      additionalProperties: false
+      required: [newTargetMustBeActive, sameWorldOnly, requireCardRead, preserveUnchangedHistoricalReference]
+      properties:
+        newTargetMustBeActive:
+          type: boolean
+          const: true
+        sameWorldOnly:
+          type: boolean
+          const: true
+        requireCardRead:
+          type: boolean
+          const: true
+        preserveUnchangedHistoricalReference:
+          type: boolean
+          const: true
+      description: >-
+        Server validation compares submitted mention IDs with persisted
+        pre-update text content under the ROS-010 If-Match boundary. Newly
+        introduced or retargeted IDs must resolve to an active, readable Card
+        in the document World. An unchanged reference to a subsequently
+        soft-deleted Card is retained.
