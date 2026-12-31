@@ -1,0 +1,391 @@
+openapi: 3.1.0
+info:
+  title: Rossete Document Content Blocks API
+  version: 1.0.0
+  description: >-
+    ROS-010 owns the ordered content-block collection of an active ROS-009
+    document. It supports baseline text and media blocks and preserves unknown
+    provider blocks as opaque data. Specialized tool behavior is delegated to
+    the relevant provider feature.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Document content blocks
+paths:
+  /worlds/{worldId}/documents/{documentId}/content-blocks:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Document content blocks]
+      operationId: listDocumentContentBlocks
+      summary: List the ordered content blocks of a document
+      responses:
+        '200':
+          description: Canonical ordered block collection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentBlockCollection'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Document content blocks]
+      operationId: createDocumentContentBlock
+      summary: Insert a supported content block
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateContentBlockRequest'
+      responses:
+        '201':
+          description: Block created and inserted into the ordered collection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentBlock'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/BlockId'
+    get:
+      tags: [Document content blocks]
+      operationId: getDocumentContentBlock
+      summary: Get one content block
+      responses:
+        '200':
+          description: Canonical block envelope. Unknown provider types are returned unchanged.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentBlock'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Document content blocks]
+      operationId: updateDocumentContentBlock
+      summary: Update a supported block payload
+      description: >-
+        Updates only the addressed block. Type and ID are immutable. The caller
+        must use a provider that supports the block type and schema version.
+        Unknown or unavailable blocks cannot be rewritten by a generic client.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/UpdateContentBlockRequest'
+      responses:
+        '200':
+          description: Updated block and new collection version.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentBlock'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Document content blocks]
+      operationId: deleteDocumentContentBlock
+      summary: Remove a block from the document
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Block removed and remaining positions normalized.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}/move:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/BlockId'
+    post:
+      tags: [Document content blocks]
+      operationId: moveDocumentContentBlock
+      summary: Move a block to a new position
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoveContentBlockRequest'
+      responses:
+        '200':
+          description: Block moved and positions normalized.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentBlockCollection'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BlockId:
+      name: blockId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the latest document content-block collection.
+      schema: { type: string, minLength: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Optional client-generated UUID used to deduplicate retried block creation.
+      schema: { type: string, format: uuid }
+  headers:
+    ETag:
+      description: Strong version of the document content-block collection.
+      schema: { type: string }
+    Location:
+      description: Canonical URL of the created block.
+      schema: { type: string, format: uri-reference }
+  schemas:
+    BlockType:
+      type: string
+      minLength: 1
+      maxLength: 160
+      description: Stable provider key. Baseline keys are text and media.
+    ContentBlock:
+      type: object
+      additionalProperties: false
+      required: [id, documentId, type, schemaVersion, position, data, createdBy, updatedBy, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        documentId: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/BlockType' }
+        schemaVersion: { type: integer, minimum: 1 }
+        position: { type: integer, minimum: 0 }
+        data:
+          type: object
+          description: Opaque provider-owned JSON payload. Unknown block types are returned unchanged.
+          additionalProperties: true
+        createdBy: { type: string, format: uuid }
+        updatedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ContentBlockCollection:
+      type: object
+      additionalProperties: false
+      required: [documentId, version, items]
+      properties:
+        documentId: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        items:
+          type: array
+          description: Canonical order by position ascending. Unsupported items are included unchanged.
+          items: { $ref: '#/components/schemas/ContentBlock' }
+    TextBlockData:
+      type: object
+      additionalProperties: false
+      required: [content]
+      properties:
+        content:
+          type: object
+          description: Tiptap/ProseMirror document JSON validated by the text provider.
+          additionalProperties: true
+    MediaBlockData:
+      type: object
+      additionalProperties: false
+      required: [mediaId]
+      properties:
+        mediaId: { type: string, format: uuid }
+        caption: { type: string, maxLength: 2000 }
+        altText: { type: string, maxLength: 1000 }
+    CreateContentBlockRequest:
+      type: object
+      additionalProperties: false
+      required: [type, schemaVersion, data]
+      properties:
+        type: { $ref: '#/components/schemas/BlockType' }
+        schemaVersion: { type: integer, minimum: 1 }
+        position:
+          type: integer
+          minimum: 0
+          description: Optional insertion index; omitted appends to the collection.
+        data:
+          type: object
+          additionalProperties: true
+          description: Validated by the registered provider for type and schemaVersion.
+      examples:
+        text:
+          value:
+            type: text
+            schemaVersion: 1
+            data:
+              content:
+                type: doc
+                content:
+                  - type: paragraph
+                    content:
+                      - type: text
+                        text: A paragraph.
+        media:
+          value:
+            type: media
+            schemaVersion: 1
+            data:
+              mediaId: 00000000-0000-4000-8000-000000000001
+              caption: A caption
+              altText: Accessible description
+    UpdateContentBlockRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Merge-patch of provider-owned data only. Block identity, type, schemaVersion, and position are immutable here.
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+          description: Complete desired provider payload; validated by the registered provider.
+    MoveContentBlockRequest:
+      type: object
+      additionalProperties: false
+      required: [position]
+      properties:
+        position: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Malformed request or invalid UUID.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing authentication or inactive account.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks World or effective document permission.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Document, block, or referenced asset is missing or not visible to caller.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Invalid document lifecycle or block-provider conflict.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current document content version.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for block mutations.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates block type, schema, payload, position, or media-reference rules.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Database, authorization, or media dependency temporarily unavailable.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
