@@ -1,4 +1,4 @@
-import { invalidateCardReads } from '#lib/cards/read-cache.ts';
+import { invalidateCardReads, markCardDeleted } from '#lib/cards/read-cache.ts';
 
 export type CardStatus = 'active' | 'deleted';
 export type CardTypeStatus = 'active' | 'archived';
@@ -565,6 +565,7 @@ export async function deleteCard(worldId: string, cardId: string, etag: string):
 		method: 'DELETE',
 		headers
 	});
+	markCardDeleted(worldId, cardId);
 }
 
 export async function listCardTypes(

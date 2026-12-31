@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -28,7 +29,7 @@ func (p *TextProvider) Type() string { return BlockTypeText }
 
 func (p *TextProvider) SupportsVersion(version int) bool { return version == SchemaVersionV1 }
 
-func (p *TextProvider) Validate(_ ValidationContext, _ int, data json.RawMessage) *ServiceError {
+func (p *TextProvider) Validate(vc ValidationContext, _ int, data json.RawMessage) *ServiceError {
 	object, ok := decodeJSONObject(data)
 	if !ok {
 		return validationError("data", "Block data must be a JSON object.")
@@ -54,7 +55,7 @@ func (p *TextProvider) Validate(_ ValidationContext, _ int, data json.RawMessage
 	if len(fields) > 0 {
 		return validationErrors(fields)
 	}
-	return nil
+	return validateCardMentions(vc, rawContent)
 }
 
 func decodeJSONObject(raw json.RawMessage) (map[string]any, bool) {
@@ -78,7 +79,7 @@ func decodeJSONObject(raw json.RawMessage) (map[string]any, bool) {
 var proseMirrorNodeTypes = map[string]struct{}{
 	"doc": {}, "paragraph": {}, "heading": {}, "blockquote": {},
 	"bulletList": {}, "orderedList": {}, "listItem": {}, "codeBlock": {},
-	"horizontalRule": {}, "hardBreak": {}, "text": {},
+	"horizontalRule": {}, "hardBreak": {}, "text": {}, "cardMention": {},
 }
 
 var proseMirrorMarkTypes = map[string]struct{}{
@@ -129,6 +130,8 @@ func validatePMNode(value any, depth int, count *int, allowDoc bool) (string, st
 		}
 	} else if nodeType == "heading" {
 		return "", "Heading nodes require a level attribute."
+	} else if nodeType == "cardMention" {
+		return "", "Card mentions require cardId and label attributes."
 	}
 	if nodeType == "text" {
 		if _, exists := node["text"]; !exists {
@@ -181,7 +184,7 @@ func allowedChild(parent, child string) bool {
 		_, ok := blockChildTypes[child]
 		return ok
 	case "paragraph", "heading":
-		return child == "text" || child == "hardBreak"
+		return child == "text" || child == "hardBreak" || child == "cardMention"
 	case "bulletList", "orderedList":
 		return child == "listItem"
 	case "codeBlock":
@@ -193,6 +196,21 @@ func allowedChild(parent, child string) bool {
 
 func validateNodeAttrs(nodeType string, attrs map[string]any) string {
 	switch nodeType {
+	case "cardMention":
+		for key := range attrs {
+			if key != "cardId" && key != "label" {
+				return fmt.Sprintf("Unsupported Card mention attribute %q.", key)
+			}
+		}
+		cardID, ok := attrs["cardId"].(string)
+		if !ok || !validUUID(cardID) {
+			return "Card mentions require a valid cardId UUID."
+		}
+		label, ok := attrs["label"].(string)
+		if !ok || label != strings.TrimSpace(label) || utf8.RuneCountInString(label) < 1 || utf8.RuneCountInString(label) > 200 {
+			return "Card mention labels must be trimmed strings of 1 to 200 characters."
+		}
+		return ""
 	case "paragraph":
 		return validateTextAlignOnly(attrs)
 	case "heading":

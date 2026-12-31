@@ -6,12 +6,18 @@ import (
 	"strings"
 
 	"rossete/internal/features/accounts"
+	"rossete/internal/features/cards"
 )
 
 // MediaAccess verifies that a media asset may be referenced by a content
 // block. It must belong to the same active World and be visible to the caller.
 type MediaAccess interface {
 	ResolveContentMedia(ctx context.Context, actor accounts.Principal, worldID, mediaID string) (bool, error)
+}
+
+// CardAccess reuses ROS-004's active, World-scoped, permission-aware lookup.
+type CardAccess interface {
+	GetCard(ctx context.Context, actor accounts.Principal, worldID, cardID string) (cards.Card, *cards.ServiceError)
 }
 
 // ValidationContext carries the request context a provider needs to validate
@@ -22,6 +28,7 @@ type ValidationContext struct {
 	WorldID      string
 	PreviousData json.RawMessage
 	Media        MediaAccess
+	Cards        CardAccess
 }
 
 // Provider owns the stable type key, supported schema versions, and payload

@@ -275,6 +275,7 @@
 		{/if}
 		<Editor
 			id="document-block-draft"
+			{...provider === blockProviders.text ? { accountId } : {}}
 			{worldId}
 			data={value.input.data}
 			disabled={!canWrite || busy || !!value.createKey}
@@ -371,6 +372,7 @@
 							{#key block.data}
 								<Renderer
 									id={`block-${block.id}`}
+									{...provider === blockProviders.text ? { accountId } : {}}
 									{worldId}
 									data={block.data as BlockInput['data']}
 								/>

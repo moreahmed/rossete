@@ -1,18 +1,29 @@
 <script lang="ts">
 	import { Editor } from '@tiptap/core';
+	import { createQuery, QueryClient } from '@tanstack/svelte-query';
 	import { untrack } from 'svelte';
+	import { resolve } from '$app/paths';
+	import { CardApiError, listCards, type Card } from '#lib/api/cards.ts';
+	import { cachedMention, readCardResource, subscribeCardReads } from '#lib/cards/read-cache.ts';
+	import {
+		CardMention,
+		mentionTrigger,
+		type MentionTrigger
+	} from '#lib/documents/card-mentions.ts';
 	import { emptyText, safeLink, serializeText, textExtensions } from '#lib/documents/block-text.ts';
 	import type { BlockInput, TextBlockData } from '#lib/documents/content-blocks.ts';
 
 	interface Props {
 		id: string;
+		worldId: string;
+		accountId?: string;
 		data: BlockInput['data'];
 		disabled?: boolean;
 		errors?: Record<string, string[]>;
 		onchange?: (data: BlockInput['data']) => void;
 	}
 
-	let { id, data, disabled = false, errors = {}, onchange }: Props = $props();
+	let { id, worldId, accountId, data, disabled = false, errors = {}, onchange }: Props = $props();
 	let editor = $state.raw<Editor>();
 	let active = $state<string[]>([]);
 	let failed = $state(false);
@@ -20,6 +31,130 @@
 	let href = $state('');
 	let linkError = $state('');
 	let contentErrors = $derived(errors['data.content'] ?? []);
+	const queryClient = new QueryClient();
+	let trigger = $state.raw<MentionTrigger>();
+	let settled = $state('');
+	let selected = $state(0);
+	let position = $state({ left: 0, top: 0 });
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let dismissed = '';
+	let triggerKey = $derived(trigger ? JSON.stringify(trigger) : '');
+	const candidates = createQuery(
+		() => ({
+			queryKey: ['card-mentions', accountId, worldId, settled] as const,
+			queryFn: async ({ signal, queryKey: [, account, world, range] }) => {
+				const current = JSON.parse(range) as MentionTrigger;
+				const { value, cached } = await readCardResource(
+					account,
+					world,
+					['cards', { query: current.query.trim(), limit: 20 }],
+					() => listCards(world, { query: current.query.trim(), limit: 20 }, signal)
+				);
+				if (cached) throw new Error('You are offline. Reconnect to search Cards.');
+				return value.page.items.filter(
+					(card) => card.worldId === world && card.status === 'active'
+				);
+			},
+			enabled: !!settled && settled === triggerKey && !disabled,
+			networkMode: 'always',
+			retry: false,
+			staleTime: 0,
+			refetchOnWindowFocus: false
+		}),
+		() => queryClient
+	);
+	let results = $derived(
+		settled === triggerKey && !candidates.isFetching && !candidates.isError
+			? (candidates.data ?? [])
+			: []
+	);
+	let searchError = $derived(
+		candidates.error instanceof CardApiError
+			? [
+					candidates.error.message,
+					...candidates.error.fieldErrors.map((error) => error.message)
+				].join(' ')
+			: candidates.error?.message
+	);
+
+	function closePicker() {
+		clearTimeout(timer);
+		dismissed = triggerKey;
+		trigger = undefined;
+		settled = '';
+	}
+
+	// Workspace panels create fixed-position containing blocks. Mount the popup at
+	// the document root so selection coordinates stay relative to the viewport.
+	function mountPicker(element: HTMLElement) {
+		document.body.append(element);
+		return () => element.remove();
+	}
+
+	function syncTrigger(instance: Editor) {
+		const next = mentionTrigger(instance);
+		const key = next ? JSON.stringify(next) : '';
+		if (!next || key === dismissed) {
+			if (!next) dismissed = '';
+			clearTimeout(timer);
+			trigger = undefined;
+			settled = '';
+			return;
+		}
+		if (key === triggerKey) return;
+		clearTimeout(timer);
+		trigger = next;
+		selected = 0;
+		const coords = instance.view.coordsAtPos(next.to);
+		position = {
+			left: Math.max(8, Math.min(coords.left, window.innerWidth - 328)),
+			top: Math.min(coords.bottom + 6, Math.max(8, window.innerHeight - 280))
+		};
+		settled = '';
+		if (next.query.trim())
+			timer = setTimeout(() => {
+				settled = key;
+			}, 180);
+	}
+
+	function choose(card: Card) {
+		if (!editor || disabled || !trigger || !results.includes(card)) return;
+		const current = mentionTrigger(editor);
+		if (!current || JSON.stringify(current) !== triggerKey) {
+			closePicker();
+			return;
+		}
+		const range = { from: current.from, to: current.to };
+		const label = Array.from(card.name.trim()).slice(0, 200).join('');
+		closePicker();
+		editor
+			.chain()
+			.focus()
+			.insertContentAt(range, [
+				{ type: 'cardMention', attrs: { cardId: card.id, label } },
+				{ type: 'text', text: ' ' }
+			])
+			.run();
+	}
+
+	function pickerKey(event: KeyboardEvent): boolean {
+		if (!trigger || event.isComposing) return false;
+		if (event.key === 'Escape') {
+			closePicker();
+			return true;
+		}
+		if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && results.length) {
+			selected =
+				(selected + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+			document.getElementById(`${id}-mention-${selected}`)?.scrollIntoView({ block: 'nearest' });
+			return true;
+		}
+		if ((event.key === 'Enter' || event.key === 'Tab') && results[selected]) {
+			choose(results[selected]);
+			return true;
+		}
+		return false;
+	}
 
 	const formats = [
 		{ label: 'Bold', name: 'bold', run: (e: Editor) => e.chain().focus().toggleBold().run() },
@@ -62,23 +197,57 @@
 			try {
 				const instance = new Editor({
 					element,
-					extensions: textExtensions,
+					extensions: textExtensions.map((extension) =>
+						extension.name === 'cardMention'
+							? CardMention.configure({
+									worldId,
+									cardHref: (cardId) =>
+										resolve('/worlds/[worldId]/cards/[cardId]', { worldId, cardId }),
+									present: (cardId, label) => cachedMention(accountId, worldId, cardId, label),
+									subscribe: subscribeCardReads
+								})
+							: extension
+					),
 					content: content.content?.length ? content : emptyText,
 					enableContentCheck: true,
 					editable: !!onchange && !disabled,
 					editorProps: {
+						handleKeyDown: (_view, event) => pickerKey(event),
+						handleDOMEvents: {
+							compositionstart: () => {
+								closePicker();
+								return false;
+							},
+							compositionend: () => {
+								timer = setTimeout(() => syncTrigger(instance), 0);
+								return false;
+							},
+							blur: (_view, event) => {
+								if (
+									!(event.relatedTarget instanceof Element) ||
+									!event.relatedTarget.closest('[data-mention-picker]')
+								)
+									closePicker();
+								return false;
+							}
+						},
 						attributes: onchange
 							? { role: 'textbox', 'aria-label': 'Text block content', 'aria-multiline': 'true' }
 							: {}
 					},
 					onUpdate: ({ editor }) => onchange?.({ content: serializeText(editor.getJSON()) }),
 					onTransaction: ({ editor }) => {
+						if (onchange) syncTrigger(editor);
 						if (onchange)
 							active = formats.filter(({ name }) => editor.isActive(name)).map(({ name }) => name);
 					}
 				});
 				editor = instance;
-				return () => instance.destroy();
+				return () => {
+					clearTimeout(timer);
+					queryClient.clear();
+					instance.destroy();
+				};
 			} catch {
 				failed = true;
 			}
@@ -87,6 +256,27 @@
 
 	$effect(() => {
 		editor?.setEditable(!!onchange && !disabled, false);
+		if (disabled) untrack(closePicker);
+	});
+
+	$effect(() => {
+		if (!editor || !onchange) return;
+		const element = editor.view.dom;
+		element.setAttribute('role', trigger ? 'combobox' : 'textbox');
+		if (trigger) {
+			element.setAttribute('aria-autocomplete', 'list');
+			element.setAttribute('aria-expanded', 'true');
+			element.removeAttribute('aria-multiline');
+		} else {
+			element.removeAttribute('aria-autocomplete');
+			element.removeAttribute('aria-expanded');
+			element.setAttribute('aria-multiline', 'true');
+		}
+		if (trigger) element.setAttribute('aria-controls', `${id}-mentions`);
+		else element.removeAttribute('aria-controls');
+		if (trigger && results[selected])
+			element.setAttribute('aria-activedescendant', `${id}-mention-${selected}`);
+		else element.removeAttribute('aria-activedescendant');
 	});
 
 	$effect(() => {
@@ -164,6 +354,73 @@
 	class={['block-text break-words', onchange && 'rs-control px-3 py-2']}
 	{@attach mountEditor}
 ></div>
+{#if trigger && !disabled}
+	<div
+		data-mention-picker
+		{@attach mountPicker}
+		class="fixed z-50 max-h-64 w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-border bg-surface-2 p-2 shadow-md"
+		style:left={`${position.left}px`}
+		style:top={`${position.top}px`}
+	>
+		<p class="px-2 pb-1 text-xs text-muted-foreground">
+			Mention a Card · ↑ ↓ to browse, Enter to insert
+		</p>
+		<div
+			id={`${id}-mentions`}
+			role="listbox"
+			aria-label="Card mentions"
+			aria-busy={candidates.isFetching}
+		>
+			{#each results as card, index (card.id)}
+				<button
+					id={`${id}-mention-${index}`}
+					type="button"
+					role="option"
+					tabindex="-1"
+					aria-selected={selected === index}
+					class="flex min-h-10 w-full flex-col items-start rounded-sm px-2 py-2 text-left text-sm hover:bg-surface-hover aria-selected:bg-surface-hover"
+					onpointerdown={(event) => event.preventDefault()}
+					onclick={() => choose(card)}
+				>
+					<span>{card.name}</span>
+					<span class="text-xs text-muted-foreground">
+						{card.aliases.join(', ') || (card.typeId ? 'Card' : 'Untyped Card')}
+					</span>
+				</button>
+			{/each}
+		</div>
+		{#if !trigger.query.trim()}
+			<p role="status" class="p-2 text-sm text-muted-foreground">Type a Card name or alias.</p>
+		{:else if settled !== triggerKey || candidates.isFetching || candidates.isPending}
+			<p role="status" class="p-2 text-sm text-muted-foreground">Searching Cards…</p>
+		{:else if candidates.isError}
+			<p role="alert" class="p-2 text-sm text-danger">
+				Unable to search Cards. {searchError}
+			</p>
+			<button
+				type="button"
+				class="rs-control px-3 py-2 text-sm"
+				onclick={() => void candidates.refetch()}
+			>
+				Retry Card search
+			</button>
+		{:else if !results.length}
+			<p role="status" class="p-2 text-sm text-muted-foreground">
+				No matching Cards in this World.
+			</p>
+		{/if}
+		<button
+			type="button"
+			class="rs-control mt-1 px-3 py-2 text-xs"
+			onclick={() => {
+				closePicker();
+				editor?.commands.focus();
+			}}
+		>
+			Close mentions
+		</button>
+	</div>
+{/if}
 {#if failed}
 	<p role="alert" class="text-sm text-danger">This text block could not be opened.</p>
 {/if}
@@ -220,5 +477,20 @@
 	.block-text :global(.tiptap a) {
 		color: var(--rs-primary);
 		text-decoration: underline;
+	}
+	.block-text :global(.card-mention) {
+		border-radius: var(--rs-radius-sm);
+		background: var(--rs-primary-soft);
+		padding: 0.05em 0.25em;
+		text-decoration: none;
+		cursor: pointer;
+	}
+	.block-text :global(.card-mention:focus-visible) {
+		outline: 2px solid var(--rs-focus);
+		outline-offset: 2px;
+	}
+	.block-text :global(.card-mention[data-mention-state='unavailable']),
+	.block-text :global(.card-mention[data-mention-state='deleted']) {
+		color: var(--rs-muted-foreground);
 	}
 </style>

@@ -11,6 +11,7 @@ import {
 import type { World, WorldPage, WorldPreferences } from '#lib/api/worlds.ts';
 import type { DocumentNode, DocumentTreeNode } from '#lib/api/documents.ts';
 import type { ContentBlock } from '#lib/documents/content-blocks.ts';
+import type { Card } from '#lib/api/cards.ts';
 
 const APP_ORIGIN = 'http://127.0.0.1:4173';
 const API_ORIGIN = process.env.ROSSETE_E2E_DOCUMENTS_API ?? 'http://127.0.0.1:8080';
@@ -507,6 +508,270 @@ test('ROS-009 real server creates, moves, reorders, archives, and restores docum
 			expect(deleted.ok(), 'Archive the World created for this test').toBeTruthy();
 		}
 	}
+});
+
+async function mentionWorkspace(page: Page, context: BrowserContext) {
+	const { account } = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: account.id });
+	const documentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+	const worldApi = `/api/v1/worlds/${world.id}`;
+	const collection = `${worldApi}/documents/${documentId}/content-blocks`;
+	const timestamp = '2026-01-01T12:00:00Z';
+	const node: DocumentNode = {
+		id: documentId,
+		worldId: world.id,
+		name: 'Mention notes',
+		kind: 'document',
+		parentId: null,
+		position: 0,
+		status: 'active',
+		archiveOperationId: null,
+		archivedAt: null,
+		createdBy: account.id,
+		updatedBy: account.id,
+		createdAt: timestamp,
+		updatedAt: timestamp,
+		version: 1
+	};
+	const card = (id: string, name: string, alias: string): Card => ({
+		id,
+		worldId: world.id,
+		name,
+		aliases: [alias],
+		typeId: null,
+		properties: {},
+		contentBlocks: [],
+		status: 'active',
+		createdAt: timestamp,
+		updatedAt: timestamp,
+		version: 1
+	});
+	const queen = card('00000000-0000-4000-8000-000000000001', 'Queen Alys', 'Silver queen');
+	const prince = card('00000000-0000-4000-8000-000000000002', 'Prince Ivo', 'Silver prince');
+	const block: ContentBlock = {
+		id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+		documentId,
+		type: 'text',
+		schemaVersion: 1,
+		position: 0,
+		data: {
+			content: {
+				type: 'doc',
+				content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Before ' }] }]
+			}
+		},
+		createdBy: account.id,
+		updatedBy: account.id,
+		createdAt: timestamp,
+		updatedAt: timestamp
+	};
+	const opaque: ContentBlock = {
+		...block,
+		id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+		position: 1,
+		data: { content: { type: 'doc', content: [{ type: 'futureNode', attrs: { opaque: true } }] } }
+	};
+	const state = {
+		items: [block, opaque],
+		version: 1,
+		failure: -1,
+		searchMode: 'normal',
+		queries: [] as string[],
+		writes: [] as { data: ContentBlock['data'] }[],
+		cardReads: 0,
+		releaseSlow: undefined as (() => void) | undefined
+	};
+	await page.route('**/api/v1/worlds**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (url.pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
+		if (url.pathname === `${worldApi}/preferences`)
+			return route.fulfill({ json: makePreferences(world.id) });
+		if (url.pathname === `${worldApi}/documents/tree`)
+			return route.fulfill({ json: { roots: [{ ...node, children: [] }], truncated: false } });
+		if (url.pathname === `${worldApi}/documents/${documentId}`)
+			return route.fulfill({
+				json: node,
+				headers: { etag: '"1"', 'x-rossete-can-update-document': 'true' }
+			});
+		if (url.pathname === `${worldApi}/cards`) {
+			const query = url.searchParams.get('query') ?? '';
+			state.queries.push(query);
+			expect(url.searchParams.get('limit')).toBe('20');
+			if (query === 'slow') {
+				await new Promise<void>((resolve) => {
+					state.releaseSlow = resolve;
+				});
+				return route.fulfill({ json: { items: [prince], nextCursor: null } });
+			}
+			if (state.searchMode === 'offline') return route.abort('internetdisconnected');
+			if (state.searchMode === 'denied')
+				return route.fulfill({
+					status: 403,
+					json: { code: 'forbidden', message: 'Card search is unavailable.' }
+				});
+			return route.fulfill({
+				json: {
+					items: [queen, prince].filter((card) =>
+						[card.name, ...card.aliases].some((value) =>
+							value.toLowerCase().includes(query.toLowerCase())
+						)
+					),
+					nextCursor: null
+				}
+			});
+		}
+		if (url.pathname.startsWith(`${worldApi}/cards/`)) {
+			state.cardReads++;
+			return route.fulfill({
+				status: 404,
+				json: { code: 'not_found', message: 'Card unavailable.' }
+			});
+		}
+		if (url.pathname === collection)
+			return route.fulfill({
+				json: { documentId, version: state.version, items: state.items },
+				headers: { etag: `"blocks-${state.version}"` }
+			});
+		if (url.pathname === `${collection}/${block.id}` && request.method() === 'PATCH') {
+			expect(request.headers()['if-match']).toBe(`"blocks-${state.version}"`);
+			const body = request.postDataJSON() as { data: ContentBlock['data'] };
+			state.writes.push(body);
+			const failure = state.failure;
+			state.failure = -1;
+			if (failure === 0) return route.abort('internetdisconnected');
+			if (failure > 0) {
+				if (failure === 412) state.version++;
+				return route.fulfill({
+					status: failure,
+					json: {
+						code: 'invalid_mention',
+						message: 'Review the mention.',
+						fieldErrors: {
+							'data.content.content.0.content.1.attrs.cardId': ['The selected Card is unavailable.']
+						}
+					}
+				});
+			}
+			state.items[0] = { ...block, data: body.data };
+			state.version++;
+			return route.fulfill({
+				json: state.items[0],
+				headers: { etag: `"blocks-${state.version}"` }
+			});
+		}
+		return route.fulfill({ status: 404, json: { code: 'not_found', message: 'Unavailable.' } });
+	});
+	await page.goto(`/worlds/${world.id}/documents/${documentId}`);
+	const content = page.getByRole('region', { name: 'Document content' });
+	await expect(content.getByText(/Unsupported block/)).toBeVisible();
+	await content.getByRole('button', { name: 'Edit', exact: true }).click();
+	const editor = content.getByLabel('Text block content', { exact: true });
+	return {
+		state,
+		world,
+		queen,
+		prince,
+		opaque,
+		content,
+		editor,
+		save: content.getByRole('button', { name: 'Save block', exact: true })
+	};
+}
+
+test('ROS-012 inserts alias matches with keyboard and pointer, keeps mentions through failures and reloads, and navigates by ID', async ({
+	page,
+	context
+}) => {
+	const { state, world, queen, prince, opaque, content, editor, save } = await mentionWorkspace(
+		page,
+		context
+	);
+	await editor.fill('The queen met @Silver');
+	await expect(page.getByRole('option', { name: /Silver queen/ })).toBeVisible();
+	await editor.press('ArrowDown');
+	await editor.press('Tab');
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		prince.id
+	);
+	await editor.pressSequentially('and @Queen');
+	await page.getByRole('option', { name: /Queen Alys/ }).click();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(2);
+	state.failure = 422;
+	await save.click();
+	await expect(content.getByRole('alert')).toContainText('The selected Card is unavailable.');
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(2);
+	await page.reload();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(2);
+	state.failure = 0;
+	await save.click();
+	await expect(content.getByRole('alert')).toContainText('Check your connection');
+	state.failure = 412;
+	await save.click();
+	await expect(content.getByRole('button', { name: 'Apply draft to latest' })).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(2);
+	await content.getByRole('button', { name: 'Apply draft to latest' }).click();
+	await expect(editor).toHaveCount(0);
+	const saved = JSON.stringify(state.items[0].data);
+	expect(saved).toContain('cardMention');
+	expect(saved).not.toContain('href');
+	const payload = state.items[0].data.content as {
+		content: { content: { type: string; attrs?: object }[] }[];
+	};
+	expect(payload.content[0].content.filter((node) => node.type === 'cardMention')).toEqual([
+		{ type: 'cardMention', attrs: { cardId: prince.id, label: prince.name } },
+		{ type: 'cardMention', attrs: { cardId: queen.id, label: queen.name } }
+	]);
+	expect(state.items[1]).toEqual(opaque);
+	await page.reload();
+	const link = content.getByRole('link', { name: 'Queen Alys, open Card' });
+	await expect(link).toHaveAttribute('href', `/worlds/${world.id}/cards/${queen.id}`);
+	expect(state.cardReads).toBe(0);
+	await link.focus();
+	await link.press('Enter');
+	await expect(page).toHaveURL(new RegExp(`/cards/${queen.id}$`));
+});
+
+test('ROS-012 excludes code and URLs, ignores stale searches, and offers accessible retry and empty states on mobile', async ({
+	page,
+	context
+}) => {
+	await page.setViewportSize({ width: 360, height: 740 });
+	const { state, content, editor } = await mentionWorkspace(page, context);
+	const picker = page.getByRole('listbox', { name: 'Card mentions' });
+	await editor.fill('email@example.test https://example.test/@Queen');
+	await expect(picker).toHaveCount(0);
+	await content.getByRole('button', { name: 'Code block', exact: true }).click();
+	await editor.fill('@Queen');
+	await expect(picker).toHaveCount(0);
+	await content.getByRole('button', { name: 'Code block', exact: true }).click();
+	await editor.fill('@slow');
+	await expect.poll(() => state.queries).toContain('slow');
+	await editor.fill('@Queen');
+	await expect(page.getByRole('option', { name: /Queen Alys/ })).toBeVisible();
+	state.releaseSlow?.();
+	await expect(page.getByRole('option', { name: /Prince Ivo/ })).toHaveCount(0);
+	const bounds = await page.locator('[data-mention-picker]').boundingBox();
+	expect(bounds?.x).toBeGreaterThanOrEqual(0);
+	expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(360);
+	await editor.press('Escape');
+	await expect(picker).toHaveCount(0);
+	await expect(editor).toHaveText('@Queen');
+	state.searchMode = 'offline';
+	await editor.fill('@Silver');
+	await expect(page.getByRole('alert')).toContainText('Unable to search Cards.');
+	await expect(editor).toHaveText('@Silver');
+	state.searchMode = 'normal';
+	await page.getByRole('button', { name: 'Retry Card search' }).click();
+	await expect(page.getByRole('option', { name: /Untyped/ })).toHaveCount(0);
+	await expect(page.getByRole('option')).toHaveCount(2);
+	await editor.fill('@missing');
+	await expect(page.getByText('No matching Cards in this World.')).toBeVisible();
+	await editor.press('Escape');
+	await editor.fill('@');
+	await expect(page.getByText('Type a Card name or alias.')).toBeVisible();
+	expect(state.queries).not.toContain('');
 });
 
 function makeWorld(overrides: Partial<World> = {}): World {

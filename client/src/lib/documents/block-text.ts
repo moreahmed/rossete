@@ -2,6 +2,7 @@ import { getSchema, type JSONContent } from '@tiptap/core';
 import Link from '@tiptap/extension-link';
 import TextAlign from '@tiptap/extension-text-align';
 import StarterKit from '@tiptap/starter-kit';
+import { CardMention, validMention } from './card-mentions.ts';
 
 export function safeLink(href: string) {
 	const url = href.trim();
@@ -10,6 +11,7 @@ export function safeLink(href: string) {
 }
 
 export const textExtensions = [
+	CardMention,
 	StarterKit.configure({ link: false, trailingNode: false }),
 	TextAlign.configure({ types: ['paragraph', 'heading'] }),
 	Link.extend({
@@ -34,6 +36,7 @@ const schema = getSchema(textExtensions);
 export const emptyText: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
 
 function hasKnownAttributes(node: JSONContent): boolean {
+	if (node.type === 'cardMention') return validMention(node);
 	if (Object.keys(node).some((key) => !['type', 'attrs', 'content', 'marks', 'text'].includes(key)))
 		return false;
 	const attributes = node.type && schema.nodes[node.type]?.spec.attrs;
@@ -68,6 +71,7 @@ export function supportsText(content: unknown): content is JSONContent {
 }
 
 export function serializeText(node: JSONContent): JSONContent {
+	if (node.type === 'cardMention') return { type: node.type, attrs: node.attrs };
 	const result = { ...node };
 	if (node.attrs) {
 		const attrs = Object.fromEntries(

@@ -121,6 +121,7 @@ func main() {
 	contentBlockProviders := contentblocks.NewDefaultRegistry(mediaService)
 	contentBlockService := contentblocks.NewService(contentBlockRepo, documentService, contentBlockProviders)
 	contentBlockService.SetMediaAccess(mediaService)
+	contentBlockService.SetCardAccess(cardService)
 	contentBlockHandler := contentblocks.NewHandler(contentBlockService, authManager, logger)
 
 	mux := http.NewServeMux()

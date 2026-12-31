@@ -44,6 +44,7 @@ type Service struct {
 	documents DocumentAccess
 	providers *Registry
 	media     MediaAccess
+	cards     CardAccess
 	now       func() time.Time
 	newID     func() string
 }
@@ -63,6 +64,10 @@ func NewService(repo Repository, documents DocumentAccess, providers *Registry) 
 
 func (s *Service) SetMediaAccess(media MediaAccess) {
 	s.media = media
+}
+
+func (s *Service) SetCardAccess(cards CardAccess) {
+	s.cards = cards
 }
 
 func (s *Service) SetClock(now func() time.Time) {
@@ -217,9 +222,7 @@ func (s *Service) Create(
 		Actor:   actor,
 		WorldID: doc.WorldID,
 		Media:   s.media,
-	}
-	if svcErr := provider.Validate(vc, req.SchemaVersion, data); svcErr != nil {
-		return BlockResult{}, svcErr
+		Cards:   s.cards,
 	}
 	requestHash := creationRequestHash(doc.ID, typeKey, req.SchemaVersion, req.Position, data)
 	actorID := normalizeID(actor.AccountID)
@@ -233,6 +236,9 @@ func (s *Service) Create(
 	}, func(snapshot Snapshot) (Mutation, error) {
 		if expectedVersion != snapshot.Version {
 			return Mutation{}, preconditionFailed(snapshot.Version)
+		}
+		if svcErr := provider.Validate(vc, req.SchemaVersion, data); svcErr != nil {
+			return Mutation{}, svcErr
 		}
 		if req.Position == nil || *req.Position > len(snapshot.Blocks) {
 			newPosition = len(snapshot.Blocks)
@@ -330,6 +336,7 @@ func (s *Service) Update(
 			WorldID:      doc.WorldID,
 			PreviousData: current.Data,
 			Media:        s.media,
+			Cards:        s.cards,
 		}
 		if svcErr := provider.Validate(vc, current.SchemaVersion, data); svcErr != nil {
 			return Mutation{}, svcErr
