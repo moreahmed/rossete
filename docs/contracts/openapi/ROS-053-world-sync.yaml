@@ -1,0 +1,187 @@
+openapi: 3.1.0
+info:
+  title: Rossete World Autosave and Synchronization Integration Contract
+  version: 1.0.0
+  description: >-
+    ROS-053 defines a cross-cutting client coordinator and domain-adapter
+    integration contract. It intentionally introduces no generic save endpoint:
+    canonical World resources continue to use their owning APIs and Yjs
+    collaboration continues to use ROS-042.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: ROS-053 Integration
+    description: Shared requirements for World-scoped mutation APIs participating in autosave and synchronization.
+paths: {}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  headers:
+    ETag:
+      description: >-
+        Strong resource or collection version token. Participating structured
+        mutation APIs return the canonical new ETag after durable persistence.
+      schema:
+        type: string
+    RetryAfter:
+      description: Retry delay in seconds where applicable.
+      schema:
+        type: integer
+        minimum: 0
+  parameters:
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: >-
+        The exact ETag captured when the local operation was created or last
+        safely rebased. A stale token must be rejected; it must never be
+        silently ignored.
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        Stable UUID reused for every retry of one logical create or other
+        non-idempotent operation. The owning domain API defines its retention
+        window and response replay behavior.
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    SyncState:
+      type: string
+      enum:
+        - clean
+        - local_pending
+        - syncing
+        - saved
+        - offline
+        - conflict
+        - blocked
+        - error
+    SyncOperationStatus:
+      type: string
+      enum:
+        - queued
+        - sending
+        - conflict
+        - blocked
+        - acknowledged
+    PendingOperationDescriptor:
+      type: object
+      additionalProperties: false
+      required:
+        - operationId
+        - worldId
+        - resourceType
+        - resourceId
+        - sequence
+        - operationType
+        - status
+        - createdAt
+      properties:
+        operationId:
+          type: string
+          format: uuid
+        worldId:
+          type: string
+          format: uuid
+        resourceType:
+          type: string
+          minLength: 1
+          maxLength: 120
+        resourceId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Canonical ID, or a temporary client ID before create acknowledgement.
+        sequence:
+          type: integer
+          minimum: 1
+        operationType:
+          type: string
+          minLength: 1
+          maxLength: 80
+        status:
+          $ref: '#/components/schemas/SyncOperationStatus'
+        baseVersion:
+          type: [string, 'null']
+        idempotencyKey:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    DomainMutationRequirements:
+      type: object
+      additionalProperties: false
+      required:
+        - worldScoped
+        - reauthorizeOnEveryRequest
+        - canonicalResponseOnSuccess
+        - durableAcknowledgement
+        - staleWriteRejected
+      properties:
+        worldScoped:
+          type: boolean
+          const: true
+        reauthorizeOnEveryRequest:
+          type: boolean
+          const: true
+        canonicalResponseOnSuccess:
+          type: boolean
+          const: true
+        durableAcknowledgement:
+          type: boolean
+          const: true
+        staleWriteRejected:
+          type: boolean
+          const: true
+        supportsIdempotencyKey:
+          type: boolean
+          description: Required for retried create/non-idempotent operations.
+        concurrencyHeader:
+          type: string
+          const: If-Match
+        conflictStatus:
+          type: integer
+          const: 412
+    SyncErrorCode:
+      type: string
+      enum:
+        - unauthenticated
+        - world_access_denied
+        - resource_access_denied
+        - resource_not_found
+        - validation_failed
+        - stale_version
+        - idempotency_conflict
+        - dependency_unavailable
+        - rate_limited
+    SyncFailure:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/SyncErrorCode'
+        message:
+          type: string
+          maxLength: 500
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        retryAfterSeconds:
+          type: integer
+          minimum: 0
