@@ -170,12 +170,12 @@ components:
       enum: [card, document]
     SearchHighlight:
       type: object
+      description: Character offsets into the snippet; the client renders safe highlight spans.
       additionalProperties: false
       required: [start, end]
       properties:
         start: { type: integer, minimum: 0 }
         end: { type: integer, minimum: 1 }
-        description: Character offsets into the snippet; the client renders safe highlight spans.
     SearchResultBase:
       type: object
       additionalProperties: false
@@ -233,6 +233,8 @@ components:
         - $ref: '#/components/schemas/SearchResultBase'
         - type: object
           properties:
+            kind:
+              $ref: '#/components/schemas/WikiResultKind'
             wikiPath:
               type: string
               description: Published Wiki route resolved by the Wiki subsystem.
