@@ -1,0 +1,311 @@
+openapi: 3.1.0
+info:
+  title: Rossete World and Wiki Search API
+  version: 1.0.0
+  description: >-
+    Read-only full-text search over canonical World content and separately
+    scoped published Wiki content. Search projections are derived from Cards,
+    document nodes, and supported text blocks. They never replace source data
+    or authorize access to a result.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: World search
+    description: Search content readable in the active World workspace.
+  - name: Wiki search
+    description: Search only content included in a Wiki's current publication.
+paths:
+  /worlds/{worldId}/search:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [World search]
+      operationId: searchWorldContent
+      summary: Search accessible Cards and documents in a World
+      description: >-
+        Searches active Cards, documents, folders, and supported document text
+        blocks. The server applies World membership, role capabilities, and
+        effective resource/document read permissions before ranking,
+        pagination, counts, or snippets are calculated. Archived/deleted
+        resources are excluded. The caller identity is derived from bearer
+        authentication; no caller or role parameter is accepted.
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - name: kind
+          in: query
+          description: Restrict results to one or more canonical resource kinds.
+          schema:
+            type: array
+            uniqueItems: true
+            items:
+              $ref: '#/components/schemas/WorkspaceResultKind'
+          style: form
+          explode: true
+        - name: cardTypeId
+          in: query
+          description: Restrict Card results to this active system or World Card type.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Authorized page of matching canonical World resources.
+          headers:
+            Cache-Control:
+              schema: { type: string, example: private, no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceSearchResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /wikis/{wikiId}/search:
+    parameters:
+      - $ref: '#/components/parameters/WikiId'
+    get:
+      tags: [Wiki search]
+      operationId: searchPublishedWikiContent
+      summary: Search content visible in a Wiki publication
+      description: >-
+        Searches only the selected Wiki's current published content. Wiki
+        visibility, password verification, publication membership, and
+        canonical target resolution are delegated to the Wiki subsystem.
+        This endpoint must not be enabled until the Wiki subsystem exposes a
+        stable published-content selection and an authoritative access check.
+        It never falls back to World workspace permissions or draft content.
+      security:
+        - {}
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Query'
+        - name: kind
+          in: query
+          schema:
+            type: array
+            uniqueItems: true
+            items:
+              $ref: '#/components/schemas/WikiResultKind'
+          style: form
+          explode: true
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Page of results included in the current Wiki publication and visible to this reader.
+          headers:
+            Cache-Control:
+              schema: { type: string, example: private, no-store }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WikiSearchResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    WikiId:
+      name: wikiId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Query:
+      name: q
+      in: query
+      required: true
+      description: >-
+        Trimmed PostgreSQL web-search query. Empty values and values longer
+        than 200 characters are rejected. User input is parsed safely and
+        never interpolated into SQL.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    Limit:
+      name: limit
+      in: query
+      description: Maximum number of results in this page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      description: >-
+        Opaque continuation cursor bound to caller, query, filters, World/Wiki,
+        publication revision, and ranking version.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+  schemas:
+    WorkspaceResultKind:
+      type: string
+      enum: [card, document, folder]
+    WikiResultKind:
+      type: string
+      enum: [card, document]
+    SearchHighlight:
+      type: object
+      additionalProperties: false
+      required: [start, end]
+      properties:
+        start: { type: integer, minimum: 0 }
+        end: { type: integer, minimum: 1 }
+        description: Character offsets into the snippet; the client renders safe highlight spans.
+    SearchResultBase:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, snippet, score, updatedAt]
+      properties:
+        kind:
+          type: string
+          enum: [card, document, folder]
+        id: { type: string, format: uuid, description: Canonical source ID, not a projection ID. }
+        title: { type: string }
+        snippet:
+          type: string
+          maxLength: 600
+          description: Plain text excerpt; never trusted HTML.
+        highlights:
+          type: array
+          items: { $ref: '#/components/schemas/SearchHighlight' }
+        score:
+          type: number
+          description: Relative ranking score; not a probability.
+        updatedAt: { type: string, format: date-time }
+        breadcrumb:
+          type: array
+          description: Readable ancestors only; inaccessible ancestor names are omitted.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, kind]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              kind:
+                type: string
+                enum: [document, folder]
+        matchedIn:
+          type: string
+          description: Allow-listed field category that produced the best match.
+          enum: [title, alias, property, content]
+        locator:
+          type: object
+          additionalProperties: false
+          description: Optional canonical sub-resource locator for opening the matching context.
+          properties:
+            blockId: { type: string, format: uuid }
+            propertyKey: { type: string, maxLength: 100 }
+    WorkspaceSearchResult:
+      allOf:
+        - $ref: '#/components/schemas/SearchResultBase'
+        - type: object
+          properties:
+            cardTypeId: { type: string, format: uuid }
+            cardTypeName: { type: string }
+    WikiSearchResult:
+      allOf:
+        - $ref: '#/components/schemas/SearchResultBase'
+        - type: object
+          properties:
+            wikiPath:
+              type: string
+              description: Published Wiki route resolved by the Wiki subsystem.
+    WorkspaceSearchResponse:
+      type: object
+      additionalProperties: false
+      required: [worldId, query, items, hasMore]
+      properties:
+        worldId: { type: string, format: uuid }
+        query: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/WorkspaceSearchResult' }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        indexingPending:
+          type: boolean
+          default: false
+          description: True only when the indexer reports known propagation lag for this World.
+    WikiSearchResponse:
+      type: object
+      additionalProperties: false
+      required: [wikiId, query, items, hasMore]
+      properties:
+        wikiId: { type: string, format: uuid }
+        query: { type: string }
+        publicationRevision: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/WikiSearchResult' }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Malformed ID, cursor, or query parameter.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unauthorized:
+      description: Missing authentication or inactive account.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Caller lacks World search capability or Wiki access.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: World, Wiki, or resource is missing or not visible to caller.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unprocessable:
+      description: Blank/oversized query or invalid kind/Card type filter.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unavailable:
+      description: Database, index, membership, permission, or Wiki visibility dependency is unavailable.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
