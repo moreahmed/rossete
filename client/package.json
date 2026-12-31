@@ -41,5 +41,15 @@
 		"typescript": "^6.0.3",
 		"typescript-eslint": "^8.72.2",
 		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"@tanstack/svelte-query": "^6.4.15",
+		"@tiptap/core": "^3.35.4",
+		"@tiptap/extension-link": "^3.35.4",
+		"@tiptap/extension-text-align": "^3.35.4",
+		"@tiptap/extension-underline": "^3.35.4",
+		"@tiptap/pm": "^3.35.4",
+		"@tiptap/starter-kit": "^3.35.4",
+		"dexie": "^4.4.7"
 	}
 }

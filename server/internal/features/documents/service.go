@@ -310,6 +310,41 @@ func (s *Service) canAccessDocument(ctx context.Context, actor accounts.Principa
 	return node.Kind == KindDocument && (!write || (permission.Write && h.usable(node.ID))), nil
 }
 
+// ResolveContentDocument resolves the canonical document and its effective
+// authorization for content-block routes. Folders are rejected as missing
+// documents; archived documents remain readable for writers but report
+// Active=false so mutations are rejected.
+func (s *Service) ResolveContentDocument(ctx context.Context, actor accounts.Principal, worldID, documentID string) (ContentDocument, *ServiceError) {
+	world, err := s.authorize(ctx, actor, worldID)
+	if err != nil {
+		return ContentDocument{}, err
+	}
+	documentID = normalizeID(documentID)
+	if !validUUID(documentID) {
+		return ContentDocument{}, problem(http.StatusBadRequest, "invalid_document_id", "Document ID must be a valid UUID.")
+	}
+	path, pathErr := s.repo.Ancestors(ctx, world.id, documentID)
+	if pathErr != nil {
+		return ContentDocument{}, unavailable(pathErr)
+	}
+	h := newHierarchy(world, actor, s.permissions, path)
+	node, permission, svcErr := h.readable(ctx, documentID)
+	if svcErr != nil {
+		return ContentDocument{}, svcErr
+	}
+	if node.Kind != KindDocument {
+		return ContentDocument{}, missingDocument()
+	}
+	return ContentDocument{
+		ID:      node.ID,
+		WorldID: node.WorldID,
+		Status:  node.Status,
+		Active:  h.usable(node.ID),
+		Read:    permission.Read,
+		Write:   permission.Write,
+	}, nil
+}
+
 func normalizeID(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 
 func validUUID(value string) bool {

@@ -16,6 +16,7 @@ var (
 	errWorldNotActive            = errors.New("World not active")
 	errSiblingName               = errors.New("duplicate active sibling name")
 	ErrParentDocumentUnavailable = errors.New("parent document unavailable")
+	ErrActiveDocumentUnavailable = errors.New("active document unavailable")
 )
 
 // Repository reads the hierarchy and applies a mutation to a locked, current
@@ -107,6 +108,22 @@ func RequireActiveCardParent(ctx context.Context, tx *sql.Tx, worldID, documentI
 	h := newHierarchy(worldAccess{}, accounts.Principal{}, nil, path)
 	if h.nodes[documentID].Kind != KindDocument || !h.usable(documentID) {
 		return ErrParentDocumentUnavailable
+	}
+	return nil
+}
+
+// RequireActiveDocument verifies inside a transaction that the node is a
+// document-kind node with an entirely active ancestor path. Callers that need
+// to serialize with archive or move operations lock the World row first.
+func RequireActiveDocument(ctx context.Context, tx *sql.Tx, worldID, documentID string) error {
+	path, err := listAncestors(ctx, tx, worldID, documentID)
+	if err != nil {
+		return err
+	}
+	h := newHierarchy(worldAccess{}, accounts.Principal{}, nil, path)
+	node, ok := h.nodes[documentID]
+	if !ok || node.Kind != KindDocument || !h.usable(documentID) {
+		return ErrActiveDocumentUnavailable
 	}
 	return nil
 }

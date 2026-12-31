@@ -835,6 +835,35 @@ func (s *Service) ResolveCardMedia(ctx context.Context, worldID, _, mediaID stri
 	return nil
 }
 
+// ResolveContentMedia reports whether a media asset may be referenced by a
+// document content block: it must belong to the same active World and be an
+// active asset visible to the caller. Non-visible references return false
+// without an error; only dependency failures return an error.
+func (s *Service) ResolveContentMedia(ctx context.Context, actor accounts.Principal, worldID, mediaID string) (bool, error) {
+	auth, svcErr := s.authorizeWorld(ctx, actor, worldID)
+	if svcErr != nil {
+		if svcErr.Status >= 500 {
+			return false, errors.New(svcErr.Message)
+		}
+		return false, nil
+	}
+	normalizedMedia := normalizeID(mediaID)
+	if !validateUUID(normalizedMedia) {
+		return false, nil
+	}
+	asset, err := s.repo.GetAsset(ctx, auth.world.ID, normalizedMedia)
+	if err != nil {
+		if errors.Is(err, ErrMediaNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if asset.WorldID != auth.world.ID || asset.Status != StatusActive {
+		return false, nil
+	}
+	return true, nil
+}
+
 func stringSlicesEqual(left, right []string) bool {
 	if len(left) != len(right) {
 		return false

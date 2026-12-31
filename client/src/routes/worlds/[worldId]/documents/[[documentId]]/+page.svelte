@@ -686,6 +686,24 @@
 						<dd class="mt-1">{formatWorldTimestamp(node.archivedAt ?? node.updatedAt)}</dd>
 					</div>
 				</dl>
+				{#if node.kind === 'document' && node.id === documentId && node.worldId === worldId && data.session.account}
+					{#key JSON.stringify([scope, node.id])}
+						{#await import('#lib/components/documents/DocumentContent.svelte')}
+							<p role="status" class="text-sm text-muted-foreground">Loading document content…</p>
+						{:then { default: DocumentContent }}
+							<DocumentContent
+								accountId={data.session.account.id}
+								{worldId}
+								{documentId}
+								canWrite={node.status === 'active' && selection?.capabilities.update === true}
+							/>
+						{:catch}
+							<p role="alert" class="text-sm text-danger">
+								The document editor could not be opened. Reload the page to try again.
+							</p>
+						{/await}
+					{/key}
+				{/if}
 				{#if node.status === 'active'}
 					{@const children =
 						allRows.find(({ node: item }) => item.id === node?.id)?.node.children ?? []}

@@ -107,6 +107,12 @@ restored by reactivation.
 | `POST` | `/api/v1/worlds/{worldId}/media/{mediaId}/restore` | Restore a removed asset with `If-Match` (`ETag`) |
 | `GET` | `/api/v1/worlds/{worldId}/media/{mediaId}/content` | Download `original` or `thumbnail` bytes with byte ETag and `If-None-Match` (`304`) |
 | `GET` | `/api/v1/worlds/{worldId}/media/{mediaId}/usages` | List Card/template usages visible to the caller with cursor pagination |
+| `GET` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks` | List the canonical ordered content blocks and version (`ETag`) |
+| `POST` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks` | Insert a supported block with `If-Match` and optional `Idempotency-Key` (`201`, `ETag`, `Location`) |
+| `GET` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}` | Retrieve one content block, preserving unknown provider payloads (`ETag`) |
+| `PATCH` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}` | Update a supported block payload with `If-Match` (`ETag`) |
+| `POST` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}/move` | Reorder a block with `If-Match`, normalizing positions (`ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}/documents/{documentId}/content-blocks/{blockId}` | Remove a block with `If-Match`, normalizing positions (`204`, `ETag`) |
 
 `/api/v1/auth/me` and `/api/v1/auth/logout` require any authenticated active account. All
 `/api/v1/admin/accounts` routes require either the `platform_admin` or `super_admin` platform role.
@@ -138,7 +144,8 @@ curl -s -X POST -H 'Authorization: Bearer <accessToken>' \
 The API contracts are `../docs/contracts/openapi/ROS-001-user-accounts.yaml`,
 `../docs/contracts/openapi/ROS-002-worlds.yaml`,
 `../docs/contracts/openapi/ROS-003-world-preferences.yaml`,
-`../docs/contracts/openapi/ROS-004-cards.yaml`, and
+`../docs/contracts/openapi/ROS-004-cards.yaml`,
+`../docs/contracts/openapi/ROS-010-content-blocks.yaml`, and
 `../docs/contracts/openapi/ROS-025-media.yaml`.
 World routes require an authenticated active account and enforce World membership and role
 independently from platform roles (`super_admin` has explicit global administrative scope).
@@ -176,6 +183,18 @@ media responses carry `X-Rossete-Can-Manage-Media`. Card and Card-template media
 validated through the media resolver; unchanged existing `mediaId` values remain saveable even
 after the asset is removed, while newly introduced removed, cross-World, or unknown IDs are
 rejected.
+Document content-block routes are document-scoped and require an active ROS-009
+`document` node (folders and archived mutations return `404`/`409`, and
+cross-World IDs return `404`). Reads require effective document read; mutations
+require effective document write, `If-Match` collection version (`428` missing,
+`412` stale with the current `ETag`), and return a strong collection `ETag`.
+Baseline `text` (ProseMirror JSON `data.content`) and `media` (`data.mediaId`
+referencing a visible active ROS-025 asset in the same World) providers validate
+payloads; unknown block types remain readable as opaque data and can only be
+moved or deleted, while payload edits return `409 block_provider_unavailable`.
+Block mutations update positions, increment the collection version, and write
+structural audit entries atomically; creation accepts an optional UUID
+`Idempotency-Key` scoped to the World and caller.
 Error responses use `{ "code", "message", "fieldErrors"?, "retryAfterSeconds"? }`.
 `X-Request-ID` is echoed and stored in audit entries.
 
@@ -191,6 +210,7 @@ cmd/server/                         process wiring, bootstrap, and graceful shut
 internal/features/accounts/         handlers, service, repository, auth, bootstrap, passwords, sessions, validation, tests
 internal/features/worlds/           World handlers, service, repository, access checker, validation, tests
 internal/features/cards/            Card/Card-type handlers, service, repositories, validation, block registry hooks, tests
+internal/features/contentblocks/    Document content-block handlers, service, provider registry, text/media providers, repositories, tests
 internal/features/media/            Media handlers, service, memory/PostgreSQL repositories, BlobStore, image processing, usage providers, tests
 internal/platform/config/            environment variable names and runtime configuration loader
 internal/platform/httpapi/          correlation ID, CORS, panic recovery
@@ -207,6 +227,7 @@ migrations/0009_untyped_cards_and_system_templates.sql untyped Cards and system 
 migrations/0010_global_system_card_types.sql global system Card types
 migrations/0011_create_document_nodes.sql  document tree nodes, Card parent-document relations, and document audit actions
 migrations/0012_create_media_assets.sql media assets, upload idempotency, indexes, and media audit actions
+migrations/0013_create_document_content_blocks.sql document content-block collection, ordering state, creation idempotency, and audit fields
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account

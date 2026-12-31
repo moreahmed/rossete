@@ -13,6 +13,7 @@ import (
 
 	"rossete/internal/features/accounts"
 	"rossete/internal/features/cards"
+	"rossete/internal/features/contentblocks"
 	"rossete/internal/features/documents"
 	"rossete/internal/features/media"
 	"rossete/internal/features/worlds"
@@ -116,6 +117,12 @@ func main() {
 	cardService.SetMediaResolver(mediaService)
 	cardHandler := cards.NewHandler(cardService, authManager, logger)
 
+	contentBlockRepo := contentblocks.NewPostgresRepository(db)
+	contentBlockProviders := contentblocks.NewDefaultRegistry(mediaService)
+	contentBlockService := contentblocks.NewService(contentBlockRepo, documentService, contentBlockProviders)
+	contentBlockService.SetMediaAccess(mediaService)
+	contentBlockHandler := contentblocks.NewHandler(contentBlockService, authManager, logger)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -125,6 +132,7 @@ func main() {
 	documentHandler.Register(mux)
 	mediaHandler.Register(mux)
 	cardHandler.Register(mux)
+	contentBlockHandler.Register(mux)
 
 	root := httpapi.Correlation(
 		httpapi.Recover(logger)(

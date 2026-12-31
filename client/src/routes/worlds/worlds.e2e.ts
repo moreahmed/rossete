@@ -10,6 +10,7 @@ import {
 } from '@playwright/test';
 import type { World, WorldPage, WorldPreferences } from '#lib/api/worlds.ts';
 import type { DocumentNode, DocumentTreeNode } from '#lib/api/documents.ts';
+import type { ContentBlock } from '#lib/documents/content-blocks.ts';
 
 const APP_ORIGIN = 'http://127.0.0.1:4173';
 const API_ORIGIN = process.env.ROSSETE_E2E_DOCUMENTS_API ?? 'http://127.0.0.1:8080';
@@ -212,6 +213,220 @@ test('ROS-009 retains hierarchy drafts on validation and stale versions and keep
 		page.getByText('Documents are read-only until you reconnect.', { exact: false })
 	).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Rename', exact: true })).toHaveCount(0);
+});
+
+test('ROS-010 edits mixed blocks, recovers drafts and preserves unsupported content', async ({
+	page,
+	context
+}) => {
+	const { account } = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: account.id });
+	const worldPath = `/worlds/${world.id}`;
+	const documentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+	const mediaId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+	const collection = `/api/v1${worldPath}/documents/${documentId}/content-blocks`;
+	const createdAt = '2026-01-01T12:00:00Z';
+	const node: DocumentNode = {
+		id: documentId,
+		worldId: world.id,
+		name: 'Field notes',
+		kind: 'document',
+		parentId: null,
+		position: 0,
+		status: 'active',
+		archiveOperationId: null,
+		archivedAt: null,
+		createdBy: account.id,
+		updatedBy: account.id,
+		createdAt,
+		updatedAt: createdAt,
+		version: 1
+	};
+	const makeBlock = (type: string, data: ContentBlock['data'], position: number): ContentBlock => ({
+		id: crypto.randomUUID(),
+		documentId,
+		type,
+		schemaVersion: 1,
+		position,
+		data,
+		createdAt,
+		updatedAt: createdAt,
+		createdBy: account.id,
+		updatedBy: account.id
+	});
+	const opaque = makeBlock('tool.maps.map', { state: { zoom: 3 } }, 0);
+	const textContent = (text: string) => ({
+		content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
+	});
+	let items = [opaque];
+	let version = 1;
+	let edits = 0;
+	let mediaCreate: { key: string; etag: string; block: ContentBlock } | undefined;
+	const etag = () => ({ etag: `"blocks-${version}"` });
+	const snapshot = () => ({ documentId, version, items });
+	await page.route('**/api/v1/worlds**', async (route) => {
+		const request = route.request();
+		const { pathname } = new URL(request.url());
+		const worldApi = `/api/v1${worldPath}`;
+		if (pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
+		if (pathname === `${worldApi}/documents/tree`) {
+			return route.fulfill({ json: { roots: [{ ...node, children: [] }], truncated: false } });
+		}
+		if (pathname === `${worldApi}/documents/${documentId}`) {
+			return route.fulfill({
+				json: node,
+				headers: { etag: '"1"', 'x-rossete-can-update-document': 'true' }
+			});
+		}
+		if (pathname === `${worldApi}/media`) {
+			return route.fulfill({
+				json: {
+					items: [{ id: mediaId, name: 'Mountain', tags: [], width: 80, height: 80 }],
+					nextCursor: null
+				},
+				headers: { 'x-rossete-can-manage-media': 'true' }
+			});
+		}
+		if (pathname === `${worldApi}/media/${mediaId}/content`) return route.fulfill({ status: 404 });
+		if (!pathname.startsWith(collection)) return route.continue();
+		if (request.method() === 'GET') return route.fulfill({ json: snapshot(), headers: etag() });
+		if (pathname === collection && mediaCreate) {
+			expect(request.headers()['if-match']).toBe(mediaCreate.etag);
+			expect(request.headers()['idempotency-key']).toBe(mediaCreate.key);
+			return route.fulfill({ status: 201, json: mediaCreate.block, headers: etag() });
+		}
+		expect(request.headers()['if-match']).toBe(etag().etag);
+		if (pathname === collection) {
+			expect(request.headers()['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/);
+			const { type, schemaVersion, data } = request.postDataJSON() as {
+				type: string;
+				schemaVersion: number;
+				data: ContentBlock['data'];
+			};
+			expect(schemaVersion).toBe(1);
+			if (type === 'text') {
+				expect(data).toEqual({
+					content: {
+						type: 'doc',
+						content: [
+							{
+								type: 'heading',
+								attrs: { level: 2 },
+								content: [{ type: 'text', text: 'Opening paragraph' }]
+							}
+						]
+					}
+				});
+			}
+			if (type === 'media') expect(data).toEqual({ mediaId, caption: 'North ridge' });
+			const block = makeBlock(type, data, items.length);
+			items.push(block);
+			const baseEtag = etag().etag;
+			version++;
+			if (type === 'media') {
+				mediaCreate = { key: request.headers()['idempotency-key'], etag: baseEtag, block };
+				return route.abort('internetdisconnected');
+			}
+			return route.fulfill({ status: 201, json: block, headers: etag() });
+		}
+		const index = items.findIndex((block) => pathname.startsWith(`${collection}/${block.id}`));
+		expect(index).toBeGreaterThanOrEqual(0);
+		if (request.method() === 'PATCH') {
+			expect(request.headers()['content-type']).toBe('application/merge-patch+json');
+			expect(request.postDataJSON()).toEqual({ data: textContent('Local edit') });
+			edits++;
+			if (edits === 1) {
+				return route.fulfill({
+					status: 422,
+					json: {
+						code: 'validation_failed',
+						message: 'Review the text.',
+						fieldErrors: { 'data.content': ['Check the text.'], unexpected: null }
+					}
+				});
+			}
+			if (edits === 2) return route.abort('internetdisconnected');
+			if (edits === 3) {
+				items[index] = { ...items[index], data: textContent('Remote edit') };
+				version++;
+				return route.fulfill({
+					status: 412,
+					json: { code: 'precondition_failed', message: 'Stale version.' }
+				});
+			}
+			const { data } = request.postDataJSON() as { data: ContentBlock['data'] };
+			items[index] = { ...items[index], data };
+			version++;
+			return route.fulfill({ json: items[index], headers: etag() });
+		}
+		const [block] = items.splice(index, 1);
+		if (pathname.endsWith('/move')) {
+			const { position } = request.postDataJSON() as { position: number };
+			items.splice(position, 0, block);
+		}
+		items = items.map((item, position) => ({ ...item, position }));
+		version++;
+		return pathname.endsWith('/move')
+			? route.fulfill({ json: snapshot(), headers: etag() })
+			: route.fulfill({ status: 204, headers: etag() });
+	});
+
+	await page.goto(`${worldPath}/documents/${documentId}`);
+	const content = page.getByRole('region', { name: 'Document content' });
+	const editor = content.getByRole('textbox', { name: 'Text block content' });
+	const save = content.getByRole('button', { name: 'Save block', exact: true });
+	await expect(content.getByText(/Unsupported block.*tool.maps.map/)).toBeVisible();
+	await content.getByRole('button', { name: 'Add text block' }).click();
+	await editor.fill('Opening paragraph');
+	await content.getByRole('button', { name: 'Heading', exact: true }).click();
+	await save.click();
+	await expect(content.getByRole('heading', { name: 'Opening paragraph' })).toBeVisible();
+	await content.getByRole('button', { name: 'Edit', exact: true }).click();
+	await editor.fill('Local edit');
+	await content.getByRole('button', { name: 'Heading', exact: true }).click();
+	await save.click();
+	await expect(editor).toHaveAccessibleDescription('Check the text.');
+	await expect(content.getByText(/incomplete validation message/)).toBeVisible();
+	await save.click();
+	await expect(content.getByRole('alert')).toHaveText(/Check your connection/);
+	await page.reload();
+	await expect(editor).toHaveText('Local edit');
+	await save.click();
+	await expect(content.getByText('Remote edit')).toBeVisible();
+	await expect(editor).toHaveText('Local edit');
+	await content.getByRole('button', { name: 'Apply draft to latest' }).click();
+	await expect(content.getByText('Local edit')).toBeVisible();
+	await expect(editor).toHaveCount(0);
+
+	await content.getByRole('button', { name: 'Add media block' }).click();
+	await save.click();
+	await expect(content.getByRole('button', { name: 'Choose media' })).toHaveAccessibleDescription(
+		'Choose an existing image.'
+	);
+	await content.getByRole('button', { name: 'Choose media' }).click();
+	const picker = page.getByRole('dialog', { name: 'Choose media' });
+	await expect(picker.getByRole('button', { name: 'Upload image' })).toHaveCount(0);
+	await picker.getByRole('button', { name: /Mountain/ }).click();
+	await content.getByLabel('Caption').fill('North ridge');
+	await save.click();
+	await expect(content.getByRole('alert')).toHaveText(/Check your connection/);
+	await page.reload();
+	await expect(content.getByLabel('Caption')).toHaveValue('North ridge');
+	await content.getByRole('button', { name: 'Retry save' }).click();
+	await expect(content.getByLabel('Caption')).toHaveCount(0);
+	await expect(content.getByText('North ridge')).toBeVisible();
+	await expect(content.getByText('Media unavailable', { exact: true })).toBeVisible();
+	const actions = (position: number) =>
+		content.getByRole('group', { name: `Actions for block ${position}` });
+	await actions(3).getByRole('button', { name: 'Move up' }).click();
+	await expect(content.locator('ol > li').nth(1)).toContainText('North ridge');
+	await actions(3).getByRole('button', { name: 'Remove' }).click();
+	await actions(3).getByRole('button', { name: 'Confirm removal' }).click();
+	await expect(content.getByText('Local edit')).toHaveCount(0);
+	await page.reload();
+	await expect(content.locator('ol > li')).toHaveCount(2);
+	await expect(content.getByText('North ridge')).toBeVisible();
+	expect(items[0]).toEqual(opaque);
 });
 
 test('ROS-009 real server creates, moves, reorders, archives, and restores documents from the workspace', async ({

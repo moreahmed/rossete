@@ -15,6 +15,7 @@
 		selectedId?: string | null;
 		disabled?: boolean;
 		autoSelectOnUpload?: boolean;
+		allowUpload?: boolean;
 		onclose: () => void;
 		onselect: (asset: MediaAsset) => void;
 	}
@@ -28,6 +29,7 @@
 		selectedId = null,
 		disabled = false,
 		autoSelectOnUpload = true,
+		allowUpload = true,
 		onclose,
 		onselect
 	}: Props = $props();
@@ -406,7 +408,7 @@
 			{/if}
 		{/if}
 
-		{#if mediaCanManage === true}
+		{#if allowUpload && mediaCanManage === true}
 			<div class="border-t border-border pt-4">
 				<MediaUploader
 					{worldId}

@@ -159,6 +159,8 @@ function documentsPath(worldId: string, id?: string): string {
 	return id ? `${collection}/${encodeURIComponent(id)}` : collection;
 }
 
+export { request as requestDocument, documentsPath };
+
 export function getDocumentTree(worldId: string) {
 	return request<DocumentTree>(`${documentsPath(worldId)}/tree`);
 }

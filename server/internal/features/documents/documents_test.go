@@ -281,6 +281,41 @@ func TestPermissionsProtectDescendantsAndCardParents(t *testing.T) {
 	assertProblem(t, err, http.StatusServiceUnavailable, "service_unavailable")
 }
 
+func TestResolveContentDocumentAuthorizationAndLifecycle(t *testing.T) {
+	f := newFixture()
+	folder := f.create(t, f.world, KindFolder, "Folder", nil, nil)
+	document := f.create(t, f.world, KindDocument, "Document", &folder.ID, nil)
+	foreign := f.create(t, f.other, KindDocument, "Foreign", nil, nil)
+
+	resolved, err := f.service.ResolveContentDocument(f.ctx, f.owner, f.world, document.ID)
+	if err != nil || resolved.ID != document.ID || resolved.WorldID != f.world ||
+		!resolved.Active || !resolved.Read || !resolved.Write {
+		t.Fatalf("owner resolve = %+v error=%+v", resolved, err)
+	}
+	viewerResolved, err := f.service.ResolveContentDocument(f.ctx, f.viewer, f.world, document.ID)
+	if err != nil || !viewerResolved.Active || !viewerResolved.Read || viewerResolved.Write {
+		t.Fatalf("viewer resolve = %+v error=%+v", viewerResolved, err)
+	}
+	_, err = f.service.ResolveContentDocument(f.ctx, f.owner, f.world, folder.ID)
+	assertProblem(t, err, http.StatusNotFound, "document_not_found")
+	_, err = f.service.ResolveContentDocument(f.ctx, f.owner, f.world, foreign.ID)
+	assertProblem(t, err, http.StatusNotFound, "document_not_found")
+	_, err = f.service.ResolveContentDocument(f.ctx, f.owner, f.world, "not-a-uuid")
+	assertProblem(t, err, http.StatusBadRequest, "invalid_document_id")
+
+	if _, err := f.service.Archive(f.ctx, f.owner, f.world, document.ID, versionTag(document.Version)); err != nil {
+		t.Fatalf("archive document: %+v", err)
+	}
+	archived, err := f.service.ResolveContentDocument(f.ctx, f.owner, f.world, document.ID)
+	if err != nil || archived.Active || !archived.Read || !archived.Write || archived.Status != StatusArchived {
+		t.Fatalf("archived owner resolve = %+v error=%+v", archived, err)
+	}
+	_, err = f.service.ResolveContentDocument(f.ctx, f.viewer, f.world, document.ID)
+	assertProblem(t, err, http.StatusNotFound, "document_not_found")
+	_, err = f.service.ResolveContentDocument(f.ctx, f.outsider, f.world, document.ID)
+	assertProblem(t, err, http.StatusNotFound, "world_not_found")
+}
+
 type testAuth struct{ actor accounts.Principal }
 
 func (a testAuth) Authenticate(_ context.Context, _ string) (accounts.Principal, error) {

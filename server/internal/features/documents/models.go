@@ -97,6 +97,18 @@ type NodeResult struct {
 	Capabilities Capabilities
 }
 
+// ContentDocument is the canonical document authorization result used by the
+// content-block feature. Active is false when the document or one of its
+// ancestors is archived, making the block collection read-only.
+type ContentDocument struct {
+	ID      string
+	WorldID string
+	Status  string
+	Active  bool
+	Read    bool
+	Write   bool
+}
+
 type ServiceError struct {
 	Status            int                 `json:"-"`
 	Code              string              `json:"code"`
