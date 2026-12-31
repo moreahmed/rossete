@@ -1,0 +1,265 @@
+openapi: 3.1.0
+info:
+  title: Rossete Card Enrichment API
+  version: 1.0.0
+  description: ROS-008 contract extending the canonical Card resource and versioning rules in ROS-004-cards.yaml.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /worlds/{worldId}/cards/{cardId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+    patch:
+      operationId: updateCardEnrichment
+      summary: Update Card aliases and/or cover image
+      description: >-
+        Merge-patch semantics. Omitted fields remain unchanged. aliases: []
+        clears aliases; aliases: null is invalid. coverImage: null clears the
+        reference. New or changed media IDs must resolve to active same-World
+        images. An unchanged removed media ID may be retained while unrelated
+        fields or crop/rotation are updated.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                aliases:
+                  type: array
+                  maxItems: 50
+                  items: { type: string, minLength: 1, maxLength: 100 }
+                  description: NFC-normalized, trimmed, case-insensitive unique aliases; order is preserved.
+                coverImage:
+                  oneOf:
+                    - $ref: '#/components/schemas/CoverImage'
+                    - type: 'null'
+      responses:
+        '200':
+          description: Updated canonical Card
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardEnrichmentProjection' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /worlds/{worldId}/cards/{cardId}/content-blocks:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+    post:
+      operationId: createCardContentBlock
+      summary: Append a content block to a Card
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CardContentBlockInput' }
+      responses:
+        '201':
+          description: Block created; returns the canonical Card
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardEnrichmentProjection' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /worlds/{worldId}/cards/{cardId}/content-blocks/{blockId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+      - $ref: '#/components/parameters/BlockId'
+    patch:
+      operationId: updateCardContentBlock
+      summary: Replace one block's type, schema version, and data
+      description: Block ID and order remain unchanged; data is not recursively merged.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CardContentBlockInput' }
+      responses:
+        '200':
+          description: Updated canonical Card
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardEnrichmentProjection' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteCardContentBlock
+      summary: Remove one block
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: Block removed
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /worlds/{worldId}/cards/{cardId}/content-block-order:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+    put:
+      operationId: reorderCardContentBlocks
+      summary: Replace the order of all existing blocks
+      description: blockIds must contain every current block ID exactly once; invalid requests make no changes.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [blockIds]
+              properties:
+                blockIds:
+                  type: array
+                  maxItems: 100
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Reordered canonical Card
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardEnrichmentProjection' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    WorldId: { name: worldId, in: path, required: true, schema: { type: string, format: uuid } }
+    CardId: { name: cardId, in: path, required: true, schema: { type: string, format: uuid } }
+    BlockId: { name: blockId, in: path, required: true, schema: { type: string, format: uuid } }
+    IfMatch: { name: If-Match, in: header, required: true, schema: { type: string } }
+  headers:
+    ETag: { description: Canonical Card version validator, schema: { type: string } }
+  responses:
+    Error:
+      description: Shared Rossete API error envelope
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    CoverImage:
+      type: object
+      additionalProperties: false
+      required: [mediaId]
+      properties:
+        mediaId: { type: string, format: uuid }
+        crop:
+          type: object
+          additionalProperties: false
+          required: [x, y, width, height]
+          properties:
+            x: { type: number, minimum: 0, maximum: 1 }
+            y: { type: number, minimum: 0, maximum: 1 }
+            width: { type: number, exclusiveMinimum: 0, maximum: 1 }
+            height: { type: number, exclusiveMinimum: 0, maximum: 1 }
+          description: Coordinates normalized against the EXIF-oriented source; server checks x+width and y+height do not exceed 1.
+        rotation: { type: integer, enum: [0, 90, 180, 270], default: 0 }
+    CardContentBlockInput:
+      type: object
+      additionalProperties: false
+      required: [type, schemaVersion, data]
+      properties:
+        type: { type: string, minLength: 1, maxLength: 100, description: Must be registered and enabled for Card content. }
+        schemaVersion: { type: integer, minimum: 1 }
+        data: { type: object, description: Validated against the registered type and schemaVersion. }
+    CardContentBlock:
+      allOf:
+        - $ref: '#/components/schemas/CardContentBlockInput'
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+    CardEnrichmentProjection:
+      type: object
+      description: Enrichment projection only; full canonical Card schema is defined by ROS-004-cards.yaml.
+      required: [id, worldId, aliases, coverImage, contentBlocks]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        aliases:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 100 }
+        coverImage:
+          oneOf:
+            - $ref: '#/components/schemas/CoverImage'
+            - type: 'null'
+        contentBlocks:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/CardContentBlock' }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
