@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — implementation-ready design, subject to ClickUp backlog reconciliation.
+Workspace search implemented. Wiki search remains disabled pending the Wiki publication and access contracts. The original ClickUp backlog reconciliation limitation below still applies.
 
 ## Source
 
@@ -86,11 +86,12 @@ If the Wiki publication model does not yet expose a stable searchable content se
 - Query is trimmed, Unicode-safe, and limited to 200 characters after trimming.
 - An empty or whitespace-only query is rejected with a field-level validation error; the client should not issue a request for an empty query.
 - Queries use PostgreSQL web-search syntax with safe parsing. User input is never interpolated into SQL.
-- Matching is case-insensitive and uses the configured PostgreSQL text-search configuration. Search is token-based; exact phrase matching is supported by quoted terms.
-- Initial ranking prioritizes exact title/name matches, then aliases, then title/body full-text relevance, with a deterministic tie-break by resource kind and canonical ID.
+- Matching is case-insensitive. Ordinary unquoted queries match full words, literal word fragments (including substrings within words), and close spellings across titles, aliases, and supported body text. Each query term must match somewhere in the resource. Short terms use literal matching; typo tolerance is reserved for terms of at least four characters to limit unrelated results.
+- Quoted phrases and explicit web-search operators such as `OR` and negation retain PostgreSQL web-search semantics without fuzzy or substring broadening. Literal `%` and `_` in ordinary queries are not SQL wildcards.
+- Ranking prioritizes exact title/name matches, followed by literal title and alias matches, full-text matches, and close-spelling matches, with a deterministic tie-break by resource kind and canonical ID. A ranking-version change invalidates old continuation cursors.
 - Results include a short, sanitized text snippet with matching terms highlighted as structured ranges or escaped text. The client must render snippets as text, never as trusted HTML.
 - Results are deduplicated by canonical resource kind and ID. A document with several matching blocks produces one document result with the best matching snippet and block locator metadata.
-- The initial implementation does not support fuzzy typo correction, semantic similarity, stemming across arbitrary languages, or query suggestions. These may be considered later without changing the source-of-truth model.
+- Close-spelling matching uses PostgreSQL's bundled `pg_trgm` extension. Search does not provide semantic similarity, stemming across arbitrary languages, or query suggestions.
 - Filters are optional: `kind` (card/document/folder) and `cardTypeId` (Cards only). Unknown or incompatible filters are validation errors.
 - Default page size is 20; maximum is 50. Pagination uses an opaque cursor bound to World, query, filters, sort version, and caller identity. Reusing a cursor with a different query/context is rejected.
 
@@ -267,6 +268,7 @@ An empty result set is a successful `200` response with an empty `items` array, 
 - Scope: World A results never appear in World B; Wiki search never crosses publication boundaries.
 - Content coverage: Card name/alias/text property, document/folder title, supported text block, unsupported provider block exclusion.
 - Ranking: exact title ahead of alias/body match; deterministic tie-break and stable pagination.
+- Matching: partial title/alias/body text, close spellings including missing letters, multi-term fragments, Unicode substrings, literal wildcard characters, strict quoted/operator queries, and relevant excerpts deep inside long documents.
 - Authorization: owner/admin/editor/viewer role combinations; restricted document descendants; inaccessible Cards; permission-service outage fails closed.
 - Non-disclosure: inaccessible content cannot affect counts, snippets, facets, or cursors.
 - Lifecycle: create/edit/move/archive/restore/delete/republish events update projections; stale/out-of-order events do not overwrite newer versions.
@@ -293,6 +295,23 @@ An empty result set is a successful `200` response with an empty `items` array, 
 - A successful source save is never reported as failed solely because the search index is unavailable.
 
 ## Implementation handoff
+
+### Implementation decisions
+
+- Workspace search is exposed through `GET /api/v1/worlds/{worldId}/search` and the `/worlds/[worldId]/search` client route, with a global World-context entry point and Ctrl/Cmd+K shortcut.
+- The documents feature exposes `SearchScope`, which resolves the current readable active hierarchy using its canonical authorization service. The search repository applies those IDs to its SQL candidate set before matching, ranking, snippets, and pagination. Search stores no independent permissions.
+- PostgreSQL migration `0014_create_search.sql` creates the projection and coalesced outbox. Transactional triggers enqueue stable source identifiers for Card, Card type, document, and content-block changes. The consumer reloads committed canonical content; source writes do not depend on successful projection processing.
+- Card projections track canonical Card version and a separate Card-type dependency marker. A type change can lower the dependency version, so queue-row serialization and reloading current source data protect updates instead of comparing sums of unrelated versions.
+- Migration `0015_search_partial_and_similar.sql` adds PostgreSQL trigram matching and excerpts around literal/approximate matches. Existing indexed content needs no rebuild. The ranking binding is `search-v2`, so continuation cursors from the earlier ranking require a fresh search.
+- The background consumer runs every two seconds with bounded work; periodic reconciliation enqueues bounded repair batches. Archived/deleted sources are removed from the projection, and canonical lifecycle joins also suppress them before projection refresh.
+- The search page keeps query and filters in its URL, cancels obsolete requests, and resets on World or account changes. Results navigate through existing canonical routes, which repeat normal access checks.
+- No Wiki subsystem currently provides an authoritative published-content selection and reader access check. The Wiki search endpoint is therefore unregistered and the client exposes no Wiki search surface.
+
+### Implementation verification
+
+- From `client/`, `npm run test:search` runs the isolated search browser regressions without requiring a live backend. `npm run check` validates Svelte and TypeScript. The browser suite builds the production client before running.
+- From `server/`, `go test ./...` and `go vet ./...` cover the backend. Set `ROSSETE_TEST_DATABASE_URL` to enable the PostgreSQL search lifecycle test; it applies all migrations inside an automatically created and removed isolated schema.
+- Initial implementation verification passed the five browser regressions, client build, Svelte check, targeted frontend lint/format checks, full Go suite including PostgreSQL, and Go vet. Repository-wide frontend lint still reports formatting issues in unchanged files.
 
 ### Frontend agent
 

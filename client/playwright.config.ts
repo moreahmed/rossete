@@ -26,5 +26,7 @@ export default defineConfig({
 			timeout: 120_000
 		}
 	],
-	testMatch: '**/*.e2e.{ts,js}'
+	testMatch: '**/*.e2e.{ts,js}',
+	// Search uses its own isolated SSR session fixture (npm run test:search).
+	testIgnore: '**/search.e2e.ts'
 });

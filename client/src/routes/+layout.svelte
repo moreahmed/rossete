@@ -16,6 +16,18 @@
 
 	let { children, data }: LayoutProps = $props();
 	let isLoginRoute = $derived(page.url.pathname === '/login');
+	let searchWorldId = $derived(
+		data.session.authenticated ? activeWorldId(page.url.pathname) : null
+	);
+
+	function searchShortcut(event: KeyboardEvent) {
+		if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k' || !searchWorldId)
+			return;
+		event.preventDefault();
+		const input = document.getElementById('world-search-query');
+		if (input) input.focus();
+		else document.getElementById('global-world-search')?.click();
+	}
 
 	function activeWorldId(pathname: string): string | null {
 		const match = /^\/worlds\/([^/]+)/.exec(pathname);
@@ -76,6 +88,8 @@
 		};
 	});
 </script>
+
+<svelte:window onkeydown={searchShortcut} />
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
@@ -155,6 +169,17 @@
 					{/if}
 				</div>
 				<div class="rs-topbar-account">
+					{#if searchWorldId}
+						<a
+							id="global-world-search"
+							class="rs-topbar-signin"
+							href={resolve('/worlds/[worldId]/search', { worldId: searchWorldId })}
+							aria-keyshortcuts="Control+k Meta+k"
+							title="Search World (Ctrl/Cmd+K)"
+						>
+							Search
+						</a>
+					{/if}
 					{#if data.session.isPlatformAdmin}
 						<span class="rs-account-badge">Platform admin</span>
 					{:else if data.session.authenticated}

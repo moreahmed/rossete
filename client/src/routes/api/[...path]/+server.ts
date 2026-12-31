@@ -11,6 +11,7 @@ const forwardedRequestHeaders = [
 	'x-request-id'
 ];
 const forwardedResponseHeaders = [
+	'cache-control',
 	'content-type',
 	'etag',
 	'location',

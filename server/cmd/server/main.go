@@ -16,6 +16,7 @@ import (
 	"rossete/internal/features/contentblocks"
 	"rossete/internal/features/documents"
 	"rossete/internal/features/media"
+	"rossete/internal/features/search"
 	"rossete/internal/features/worlds"
 	"rossete/internal/platform/config"
 	"rossete/internal/platform/httpapi"
@@ -124,6 +125,10 @@ func main() {
 	contentBlockService.SetCardAccess(cardService)
 	contentBlockHandler := contentblocks.NewHandler(contentBlockService, authManager, logger)
 
+	searchRepo := search.NewPostgresRepository(db)
+	searchService := search.NewService(searchRepo, documentService, cfg.TokenSecret)
+	searchHandler := search.NewHandler(searchService, authManager, logger)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -134,6 +139,7 @@ func main() {
 	mediaHandler.Register(mux)
 	cardHandler.Register(mux)
 	contentBlockHandler.Register(mux)
+	searchHandler.Register(mux)
 
 	root := httpapi.Correlation(
 		httpapi.Recover(logger)(
@@ -153,6 +159,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go searchRepo.RunIndexer(ctx, logger)
 
 	go func() {
 		logger.Printf("rossete account server listening on %s", cfg.Addr)

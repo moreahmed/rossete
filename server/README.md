@@ -212,6 +212,7 @@ internal/features/worlds/           World handlers, service, repository, access 
 internal/features/cards/            Card/Card-type handlers, service, repositories, validation, block registry hooks, tests
 internal/features/contentblocks/    Document content-block handlers, service, provider registry, text/media providers, repositories, tests
 internal/features/media/            Media handlers, service, memory/PostgreSQL repositories, BlobStore, image processing, usage providers, tests
+internal/features/search/           World search API, PostgreSQL projection, durable indexing queue, ranking, cursors, and tests
 internal/platform/config/            environment variable names and runtime configuration loader
 internal/platform/httpapi/          correlation ID, CORS, panic recovery
 internal/platform/httpx/            JSON/error HTTP helpers
@@ -228,6 +229,8 @@ migrations/0010_global_system_card_types.sql global system Card types
 migrations/0011_create_document_nodes.sql  document tree nodes, Card parent-document relations, and document audit actions
 migrations/0012_create_media_assets.sql media assets, upload idempotency, indexes, and media audit actions
 migrations/0013_create_document_content_blocks.sql document content-block collection, ordering state, creation idempotency, and audit fields
+migrations/0014_create_search.sql    search projection, GIN index, transactional change queue, and lifecycle triggers
+migrations/0015_search_partial_and_similar.sql pg_trgm extension, namespace adapter, and relevant fragment/typo excerpts
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account
@@ -245,3 +248,30 @@ World memberships.
 go test ./...
 go test -race ./...
 ```
+
+Set `ROSSETE_TEST_DATABASE_URL` to a PostgreSQL connection URL to run the search
+integration test. It creates a unique temporary schema, applies all migrations
+there, and drops that schema on completion. The database user needs permission
+to create schemas; normal application tables are left unchanged. Migration 0015
+installs the trusted `pg_trgm` extension in `public` when absent, which requires
+`CREATE` privilege on the database. A pre-existing extension stays in its own
+schema. Integration-test cleanup never removes this shared extension.
+
+World search is available at `GET /api/v1/worlds/{worldId}/search?q=...`.
+Plain queries match case-insensitive literal fragments across titles, aliases
+and searchable text, requiring every term to match. Alphanumeric terms of four
+or more characters also accept close whole-word spellings (similarity threshold
+0.35 for four characters and 0.4 for longer terms); short terms use fragments
+only. Quoted phrases, standalone `OR`, and leading negation keep PostgreSQL's
+precise web-search behavior. `%` and `_` in plain queries are literal characters.
+Exact titles rank first, then title/alias fragments and full-text matches, with
+fuzzy matches lower. Excerpts locate relevant text even deep inside a document.
+The ranking version is `search-v2`; older pagination cursors require a fresh
+search. Existing indexed content needs no rebuild.
+The indexer consumes committed changes every two seconds in bounded batches and
+reconciles missing or stale projections every five minutes. Search uses current
+document permissions and canonical lifecycle state before ranking. Query logs
+contain status, duration and result counts; periodic index logs report queue
+size, retry count and oldest queued-change age without queries or source text.
+Wiki search remains unregistered until an authoritative publication/access
+adapter exists.

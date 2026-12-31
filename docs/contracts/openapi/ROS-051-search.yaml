@@ -135,9 +135,12 @@ components:
       in: query
       required: true
       description: >-
-        Trimmed PostgreSQL web-search query. Empty values and values longer
-        than 200 characters are rejected. User input is parsed safely and
-        never interpolated into SQL.
+        Trimmed search query. Ordinary unquoted queries support case-insensitive
+        literal substrings and close spellings, with every term required to
+        match. Quoted phrases and explicit OR/negation operators retain
+        PostgreSQL web-search semantics without approximate broadening.
+        Empty values and values longer than 200 characters are rejected.
+        User input is parsed safely and never interpolated into SQL.
       schema:
         type: string
         minLength: 1
@@ -178,7 +181,6 @@ components:
         end: { type: integer, minimum: 1 }
     SearchResultBase:
       type: object
-      additionalProperties: false
       required: [kind, id, title, snippet, score, updatedAt]
       properties:
         kind:
@@ -222,6 +224,7 @@ components:
             blockId: { type: string, format: uuid }
             propertyKey: { type: string, maxLength: 100 }
     WorkspaceSearchResult:
+      unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/SearchResultBase'
         - type: object
@@ -229,6 +232,7 @@ components:
             cardTypeId: { type: string, format: uuid }
             cardTypeName: { type: string }
     WikiSearchResult:
+      unevaluatedProperties: false
       allOf:
         - $ref: '#/components/schemas/SearchResultBase'
         - type: object
