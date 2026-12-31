@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"rossete/internal/features/accounts"
 )
 
 // BlockRegistry validates content block types and their type-specific data.
@@ -21,8 +23,8 @@ type MediaResolver interface {
 // DocumentAccess checks document visibility and write access for Cards placed
 // in the World document hierarchy.
 type DocumentAccess interface {
-	CanReadDocument(ctx context.Context, worldID, actorID, documentID string) (bool, error)
-	CanWriteDocument(ctx context.Context, worldID, actorID, documentID string) (bool, error)
+	CanReadDocument(ctx context.Context, actor accounts.Principal, worldID, documentID string) (bool, error)
+	CanWriteDocument(ctx context.Context, actor accounts.Principal, worldID, documentID string) (bool, error)
 }
 
 // DefaultBlockRegistry accepts the block types described by the SRS and

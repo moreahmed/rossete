@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"rossete/internal/features/accounts"
+	"rossete/internal/features/documents"
 	"rossete/internal/features/worlds"
 	"rossete/internal/platform/httpx"
 )
@@ -180,7 +181,7 @@ func (s *Service) canReadDocument(ctx context.Context, actor accounts.Principal,
 	if s.documents == nil {
 		return true, nil
 	}
-	allowed, err := s.documents.CanReadDocument(ctx, worldID, normalizeID(actor.AccountID), normalizeID(documentID))
+	allowed, err := s.documents.CanReadDocument(ctx, actor, worldID, normalizeID(documentID))
 	if err != nil {
 		return false, unavailable("Document authorization is temporarily unavailable. Try again shortly.")
 	}
@@ -191,7 +192,7 @@ func (s *Service) canWriteDocument(ctx context.Context, actor accounts.Principal
 	if s.documents == nil {
 		return true, nil
 	}
-	allowed, err := s.documents.CanWriteDocument(ctx, worldID, normalizeID(actor.AccountID), normalizeID(documentID))
+	allowed, err := s.documents.CanWriteDocument(ctx, actor, worldID, normalizeID(documentID))
 	if err != nil {
 		return false, unavailable("Document authorization is temporarily unavailable. Try again shortly.")
 	}
@@ -234,9 +235,25 @@ func (s *Service) loadCard(ctx context.Context, worldID, cardID string, activeOn
 }
 
 func (s *Service) validateMediaReference(ctx context.Context, actor accounts.Principal, worldID, mediaID string) (string, *ServiceError) {
+	return s.validateMediaReferenceWithExisting(ctx, actor, worldID, mediaID, nil)
+}
+
+func (s *Service) validateMediaReferenceWithExisting(
+	ctx context.Context,
+	actor accounts.Principal,
+	worldID, mediaID string,
+	existing map[string]struct{},
+) (string, *ServiceError) {
 	mediaID = normalizeID(mediaID)
 	if !validateUUID(mediaID) {
 		return "Media ID must be a valid UUID.", nil
+	}
+	// Unchanged references remain valid on edits even when the referenced
+	// asset has since been removed; only newly introduced mediaIds are resolved.
+	if existing != nil {
+		if _, ok := existing[mediaID]; ok {
+			return "", nil
+		}
 	}
 	if s.media == nil {
 		return "", nil
@@ -509,7 +526,42 @@ func toFloat64(value any) (float64, bool) {
 	}
 }
 
-func (s *Service) validateContentBlocks(ctx context.Context, actor accounts.Principal, worldID string, blocks []ContentBlock) ([]ContentBlock, []FieldError, *ServiceError) {
+func collectContentBlockMediaIDs(blocks []ContentBlock) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, block := range blocks {
+		collectMediaIDValues(block.Data, ids)
+	}
+	return ids
+}
+
+func collectMediaIDValues(value any, out map[string]struct{}) {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, entry := range typed {
+			if strings.EqualFold(key, "mediaId") {
+				if mediaID, ok := entry.(string); ok {
+					normalized := normalizeID(mediaID)
+					if validateUUID(normalized) {
+						out[normalized] = struct{}{}
+					}
+				}
+			}
+			collectMediaIDValues(entry, out)
+		}
+	case []any:
+		for _, entry := range typed {
+			collectMediaIDValues(entry, out)
+		}
+	}
+}
+
+func (s *Service) validateContentBlocks(
+	ctx context.Context,
+	actor accounts.Principal,
+	worldID string,
+	blocks []ContentBlock,
+	existingMediaIDs map[string]struct{},
+) ([]ContentBlock, []FieldError, *ServiceError) {
 	fields := make([]FieldError, 0)
 	normalized := make([]ContentBlock, 0, len(blocks))
 	if len(blocks) > maxContentBlocks {
@@ -550,7 +602,7 @@ func (s *Service) validateContentBlocks(ctx context.Context, actor accounts.Prin
 				fields = append(fields, formatBlockError(index, blockErr))
 			}
 		}
-		referenceErrors, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, block.Data, prefix+".data")
+		referenceErrors, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, block.Data, prefix+".data", existingMediaIDs)
 		if svcErr != nil {
 			return nil, nil, svcErr
 		}
@@ -560,7 +612,14 @@ func (s *Service) validateContentBlocks(ctx context.Context, actor accounts.Prin
 	return normalized, fields, nil
 }
 
-func (s *Service) validateBlockDataReferences(ctx context.Context, actor accounts.Principal, worldID string, value any, path string) ([]FieldError, *ServiceError) {
+func (s *Service) validateBlockDataReferences(
+	ctx context.Context,
+	actor accounts.Principal,
+	worldID string,
+	value any,
+	path string,
+	existingMediaIDs map[string]struct{},
+) ([]FieldError, *ServiceError) {
 	fields := make([]FieldError, 0)
 	switch typed := value.(type) {
 	case map[string]any:
@@ -572,8 +631,9 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 		for _, key := range keys {
 			entry := typed[key]
 			entryPath := path + "." + key
-			switch key {
-			case "cardId":
+			normalizedKey := strings.ToLower(key)
+			switch normalizedKey {
+			case "cardid":
 				cardID, ok := entry.(string)
 				if !ok {
 					fields = append(fields, FieldError{Field: entryPath, Message: "Card reference must contain a valid cardId UUID."})
@@ -586,7 +646,7 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 				if message != "" {
 					fields = append(fields, FieldError{Field: entryPath, Message: message})
 				}
-			case "cardIds":
+			case "cardids":
 				values, ok := entry.([]any)
 				if !ok {
 					fields = append(fields, FieldError{Field: entryPath, Message: "Card references must be an array of card IDs."})
@@ -606,13 +666,13 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 						fields = append(fields, FieldError{Field: entryPath + "[" + strconv.Itoa(index) + "]", Message: message})
 					}
 				}
-			case "mediaId":
+			case "mediaid":
 				mediaID, ok := entry.(string)
 				if !ok {
 					fields = append(fields, FieldError{Field: entryPath, Message: "Media ID must be a valid UUID."})
 					continue
 				}
-				message, svcErr := s.validateMediaReference(ctx, actor, worldID, mediaID)
+				message, svcErr := s.validateMediaReferenceWithExisting(ctx, actor, worldID, mediaID, existingMediaIDs)
 				if svcErr != nil {
 					return nil, svcErr
 				}
@@ -620,7 +680,7 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 					fields = append(fields, FieldError{Field: entryPath, Message: message})
 				}
 			default:
-				nested, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, entry, entryPath)
+				nested, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, entry, entryPath, existingMediaIDs)
 				if svcErr != nil {
 					return nil, svcErr
 				}
@@ -629,7 +689,7 @@ func (s *Service) validateBlockDataReferences(ctx context.Context, actor account
 		}
 	case []any:
 		for index, entry := range typed {
-			nested, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, entry, path+"["+strconv.Itoa(index)+"]")
+			nested, svcErr := s.validateBlockDataReferences(ctx, actor, worldID, entry, path+"["+strconv.Itoa(index)+"]", existingMediaIDs)
 			if svcErr != nil {
 				return nil, svcErr
 			}
@@ -760,7 +820,7 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 		}
 	}
 
-	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks)
+	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks, nil)
 	if blockSvcErr != nil {
 		return Card{}, blockSvcErr
 	}
@@ -815,6 +875,9 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 	if err != nil {
 		if errors.Is(err, ErrCardExists) {
 			return Card{}, conflict("card_exists", "A Card with this identifier already exists.")
+		}
+		if errors.Is(err, documents.ErrParentDocumentUnavailable) {
+			return Card{}, forbidden("You do not have permission to use this parent document.")
 		}
 		return Card{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
@@ -1123,10 +1186,10 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 			} else if !typeLoaded && !req.PropertiesSet && !req.SubtypeIDSet {
 				// Keep the existing card usable even if its legacy type record is
 				// missing from a dependency that is not being edited.
-				effectiveType = CardType{ID: typeID, WorldID: auth.world.ID}
+				effectiveType = CardType{ID: typeID, WorldID: &auth.world.ID}
 			}
 		} else if updated.TypeID != nil && !typeLoaded && !req.PropertiesSet && !req.SubtypeIDSet {
-			effectiveType = CardType{ID: normalizeID(*updated.TypeID), WorldID: auth.world.ID}
+			effectiveType = CardType{ID: normalizeID(*updated.TypeID), WorldID: &auth.world.ID}
 		}
 
 		if req.SubtypeIDSet {
@@ -1178,10 +1241,16 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 			candidate := cloneCoverImage(req.CoverImage)
 			coverErrors := validateCoverImage(candidate)
 			if len(coverErrors) == 0 {
-				if message, mediaErr := s.validateMediaReference(ctx, actor, auth.world.ID, candidate.MediaID); mediaErr != nil {
-					return Card{}, mediaErr
-				} else if message != "" {
-					coverErrors = append(coverErrors, FieldError{Field: "coverImage.mediaId", Message: message})
+				existingMediaID := ""
+				if updated.CoverImage != nil {
+					existingMediaID = normalizeID(updated.CoverImage.MediaID)
+				}
+				if normalizeID(candidate.MediaID) != existingMediaID || existingMediaID == "" {
+					if message, mediaErr := s.validateMediaReference(ctx, actor, auth.world.ID, candidate.MediaID); mediaErr != nil {
+						return Card{}, mediaErr
+					} else if message != "" {
+						coverErrors = append(coverErrors, FieldError{Field: "coverImage.mediaId", Message: message})
+					}
 				}
 			}
 			if len(coverErrors) > 0 {
@@ -1263,6 +1332,9 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 		if errors.Is(err, ErrCardNotFound) {
 			return Card{}, notFound("card_not_found", "Card was not found.")
 		}
+		if errors.Is(err, documents.ErrParentDocumentUnavailable) {
+			return Card{}, forbidden("You do not have permission to update Cards in this document.")
+		}
 		return Card{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
 	s.publish(ctx, Event{
@@ -1339,6 +1411,9 @@ func (s *Service) DeleteCard(ctx context.Context, actor accounts.Principal, worl
 			if latest, getErr := s.repo.GetCard(ctx, auth.world.ID, updated.ID); getErr == nil {
 				return preconditionFailed("Card", latest.Version)
 			}
+		}
+		if errors.Is(err, documents.ErrParentDocumentUnavailable) {
+			return forbidden("You do not have permission to delete Cards in this document.")
 		}
 		return unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}

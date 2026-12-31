@@ -201,7 +201,7 @@ func (s *Service) CreateCardTemplate(
 		}
 	}
 
-	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks)
+	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks, nil)
 	if blockSvcErr != nil {
 		return CardTemplate{}, blockSvcErr
 	}
@@ -286,7 +286,7 @@ func (s *Service) createCardTemplateFromSystemTemplate(
 		return CardTemplate{}, validationError(http.StatusUnprocessableEntity, fieldErrors)
 	}
 
-	typeID, subtypeID, cardType, resolveErr := s.resolveSystemTemplateInWorld(ctx, auth.world.ID, systemTemplate)
+	typeID, subtypeID, cardType, resolveErr := s.resolveSystemTemplate(ctx, auth.world.ID, systemTemplate)
 	if resolveErr != nil {
 		return CardTemplate{}, resolveErr
 	}
@@ -320,7 +320,7 @@ func (s *Service) createCardTemplateFromSystemTemplate(
 	if req.ContentBlocksSet {
 		candidateBlocks = req.ContentBlocks
 	}
-	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, candidateBlocks)
+	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, candidateBlocks, nil)
 	if blockSvcErr != nil {
 		return CardTemplate{}, blockSvcErr
 	}
@@ -522,7 +522,8 @@ func (s *Service) UpdateCardTemplate(
 
 	candidateBlocks := current.ContentBlocks
 	if req.ContentBlocksSet {
-		normalized, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks)
+		existingMediaIDs := collectContentBlockMediaIDs(current.ContentBlocks)
+		normalized, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, req.ContentBlocks, existingMediaIDs)
 		if blockSvcErr != nil {
 			return CardTemplate{}, blockSvcErr
 		}
@@ -743,7 +744,7 @@ func (s *Service) ApplyCardTemplate(
 		}
 		properties = normalized
 	}
-	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, template.ContentBlocks)
+	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(ctx, actor, auth.world.ID, template.ContentBlocks, nil)
 	if blockSvcErr != nil {
 		return CardTemplateApplyResult{}, blockSvcErr
 	}
@@ -774,7 +775,7 @@ func (s *Service) ApplyCardTemplate(
 }
 
 // ApplySystemCardTemplate resolves an immutable system template against the
-// target World's active types and returns a normalized Card draft seed.
+// shared system types and returns a normalized Card draft seed for the World.
 func (s *Service) ApplySystemCardTemplate(
 	ctx context.Context,
 	actor accounts.Principal,
@@ -794,7 +795,7 @@ func (s *Service) ApplySystemCardTemplate(
 	if !found {
 		return CardTemplateApplyResult{}, notFound("system_template_not_found", "System Card template was not found.")
 	}
-	typeID, subtypeID, cardType, resolveErr := s.resolveSystemTemplateInWorld(ctx, auth.world.ID, template)
+	typeID, subtypeID, cardType, resolveErr := s.resolveSystemTemplate(ctx, auth.world.ID, template)
 	if resolveErr != nil {
 		return CardTemplateApplyResult{}, resolveErr
 	}
@@ -824,7 +825,7 @@ func (s *Service) ApplySystemCardTemplate(
 		properties = normalized
 	}
 	blocks, blockErrors, blockSvcErr := s.validateContentBlocks(
-		ctx, actor, auth.world.ID, []ContentBlock{},
+		ctx, actor, auth.world.ID, []ContentBlock{}, nil,
 	)
 	if blockSvcErr != nil {
 		return CardTemplateApplyResult{}, blockSvcErr
@@ -848,50 +849,38 @@ func (s *Service) ApplySystemCardTemplate(
 	}, nil
 }
 
-// resolveSystemTemplateInWorld resolves stable platform type/subtype keys to
-// World-local active IDs. Unresolved keys return a conflict without fallback.
-func (s *Service) resolveSystemTemplateInWorld(
+// resolveSystemTemplate uses only shared platform definitions. Legacy World
+// types may have matching keys but cannot determine a system template's type.
+func (s *Service) resolveSystemTemplate(
 	ctx context.Context,
 	worldID string,
 	template catalogseed.SystemTemplate,
 ) (*string, *string, CardType, *ServiceError) {
 	typeKey := strings.TrimSpace(template.TypeKey)
+	subtypeKey := strings.TrimSpace(template.SubtypeKey)
 	if typeKey == "" {
-		if strings.TrimSpace(template.SubtypeKey) != "" {
+		if subtypeKey != "" {
 			return nil, nil, CardType{}, conflict("system_template_unresolved", "The system Card template has an invalid subtype key.")
 		}
 		return nil, nil, CardType{}, nil
 	}
-	types, err := s.repo.ListCardTypes(ctx, worldID)
-	if err != nil {
+	typeID := catalogseed.SystemTypeID(typeKey)
+	cardType, err := s.repo.GetCardType(ctx, worldID, typeID)
+	if err != nil && !errors.Is(err, ErrCardTypeNotFound) {
 		return nil, nil, CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
 	}
-	var matched *CardType
-	for index := range types {
-		candidate := types[index]
-		if candidate.Status != CardTypeStatusActive || candidate.SystemKey == nil {
-			continue
-		}
-		if strings.TrimSpace(*candidate.SystemKey) == typeKey {
-			copy := candidate
-			matched = &copy
-			break
-		}
+	if err != nil || cardType.Scope != CardTypeScopeSystem || cardType.Status != CardTypeStatusActive {
+		return nil, nil, CardType{}, conflict("system_template_unresolved", "The system Card template's published Card type is unavailable.")
 	}
-	if matched == nil {
-		return nil, nil, CardType{}, conflict("system_template_unresolved", "The system Card template's Card type is not available in this World.")
-	}
-	typeID := normalizeID(matched.ID)
 	var subtypeID *string
-	if subtypeKey := strings.TrimSpace(template.SubtypeKey); subtypeKey != "" {
-		resolved, ok := catalogseed.ResolveSubtypeID(worldID, typeKey, subtypeKey)
-		if !ok || !activeSubtypeOf(*matched, resolved) {
-			return nil, nil, CardType{}, conflict("system_template_unresolved", "The system Card template's subtype is not available in this World.")
+	if subtypeKey != "" {
+		resolved := catalogseed.SystemSubtypeID(typeKey, subtypeKey)
+		if !activeSubtypeOf(cardType, resolved) {
+			return nil, nil, CardType{}, conflict("system_template_unresolved", "The system Card template's published subtype is unavailable.")
 		}
-		value := normalizeID(resolved)
-		subtypeID = &value
+		subtypeID = &resolved
 	}
-	return &typeID, subtypeID, *matched, nil
+	return &typeID, subtypeID, cardType, nil
 }
 
 func templatePropertyFieldErrors(fields []FieldError, prefix string) []FieldError {

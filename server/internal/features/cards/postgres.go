@@ -10,7 +10,7 @@ import (
 
 	"github.com/lib/pq"
 
-	"rossete/internal/features/cards/catalogseed"
+	"rossete/internal/features/documents"
 )
 
 // PostgresRepository persists Cards, Card types, idempotency keys, and Card audit records.
@@ -20,6 +20,40 @@ type PostgresRepository struct {
 
 func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 	return &PostgresRepository{db: db}
+}
+
+// PublishSystemCatalog makes the bundled type definitions available in every
+// World before the server starts serving requests.
+func (r *PostgresRepository) PublishSystemCatalog(ctx context.Context) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, cardType := range publishedSystemCardTypes() {
+		subtypes, err := jsonBytes(cardType.Subtypes)
+		if err != nil {
+			return err
+		}
+		definitions, err := jsonBytes(cardType.PropertyDefinitions)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO card_types
+			(id, world_id, system_key, name, subtypes, property_definitions, status, created_at, updated_at, version)
+			VALUES ($1,NULL,$2,$3,$4::jsonb,$5::jsonb,$6,now(),now(),$7)
+			ON CONFLICT (system_key) WHERE world_id IS NULL
+			DO UPDATE SET name = EXCLUDED.name, subtypes = EXCLUDED.subtypes,
+				property_definitions = EXCLUDED.property_definitions, status = EXCLUDED.status,
+				updated_at = EXCLUDED.updated_at, version = EXCLUDED.version
+			WHERE card_types.version < EXCLUDED.version`,
+			cardType.ID, *cardType.SystemKey, cardType.Name, string(subtypes), string(definitions),
+			cardType.Status, cardType.Version)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const cardColumns = `id, world_id, parent_document_id, name, aliases, type_id, subtype_id,
@@ -123,11 +157,17 @@ func (r *PostgresRepository) CreateCard(ctx context.Context, card Card, idempote
 		}
 	}
 
+	if card.ParentDocumentID != nil {
+		if err := documents.RequireActiveCardParent(ctx, tx, card.WorldID, *card.ParentDocumentID); err != nil {
+			return Card{}, false, err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO cards
 		(id, world_id, parent_document_id, name, aliases, type_id, subtype_id,
 		 cover_image, properties, content_blocks, status, created_by, updated_by,
-		 created_at, updated_at, deleted_at, version)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17)`,
+		 created_at, updated_at, deleted_at, version, type_scope_key)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,
+			(SELECT scope_key FROM card_types WHERE id = $6))`,
 		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
 		card.Name, string(aliasesJSON), nullableText(card.TypeID), nullableText(card.SubtypeID),
 		coverJSON, string(propertiesJSON), string(blocksJSON), string(card.Status),
@@ -266,11 +306,17 @@ func (r *PostgresRepository) UpdateCard(ctx context.Context, card Card, expected
 	}
 	defer tx.Rollback()
 
+	if card.ParentDocumentID != nil {
+		if err := documents.RequireActiveCardParent(ctx, tx, card.WorldID, *card.ParentDocumentID); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE cards SET
 		parent_document_id = $3, name = $4, aliases = $5::jsonb, type_id = $6,
 		subtype_id = $7, cover_image = $8::jsonb, properties = $9::jsonb,
 		content_blocks = $10::jsonb, status = $11, updated_by = $12,
-		updated_at = $13, deleted_at = $14, version = $15
+		updated_at = $13, deleted_at = $14, version = $15,
+		type_scope_key = (SELECT scope_key FROM card_types WHERE id = $6)
 		WHERE id = $1 AND world_id = $2 AND version = $16`,
 		normalizeID(card.ID), normalizeID(card.WorldID), nullableText(card.ParentDocumentID),
 		card.Name, string(aliasesJSON), nullableText(card.TypeID), nullableText(card.SubtypeID),
@@ -377,7 +423,7 @@ func (r *PostgresRepository) CreateCardType(ctx context.Context, cardType CardTy
 	_, err = tx.ExecContext(ctx, `INSERT INTO card_types
 		(id, world_id, system_key, name, subtypes, property_definitions, status, created_at, updated_at, version)
 		VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8,$8,$9)`,
-		normalizeID(cardType.ID), normalizeID(cardType.WorldID), nullableString(cardType.SystemKey), cardType.Name,
+		normalizeID(cardType.ID), nullableText(cardType.WorldID), nullableString(cardType.SystemKey), cardType.Name,
 		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
 		audit.OccurredAt.UTC(), cardType.Version)
 	if err != nil {
@@ -393,13 +439,13 @@ func (r *PostgresRepository) CreateCardType(ctx context.Context, cardType CardTy
 }
 
 func (r *PostgresRepository) GetCardType(ctx context.Context, worldID, typeID string) (CardType, error) {
-	return scanCardType(r.db.QueryRowContext(ctx, `SELECT `+cardTypeColumns+` FROM card_types WHERE id = $1 AND world_id = $2`,
+	return scanCardType(r.db.QueryRowContext(ctx, `SELECT `+cardTypeColumns+` FROM card_types WHERE id = $1 AND (world_id = $2 OR world_id IS NULL)`,
 		normalizeID(typeID), normalizeID(worldID)))
 }
 
 func (r *PostgresRepository) ListCardTypes(ctx context.Context, worldID string) ([]CardType, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cardTypeColumns+` FROM card_types
-		WHERE world_id = $1 ORDER BY lower(name) ASC, id ASC`, normalizeID(worldID))
+		WHERE world_id = $1 OR world_id IS NULL ORDER BY lower(name) ASC, id ASC`, normalizeID(worldID))
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +480,7 @@ func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardTy
 		name = $3, subtypes = $4::jsonb, property_definitions = $5::jsonb,
 		status = $6, updated_at = $7, version = $8, system_key = $10
 		WHERE id = $1 AND world_id = $2 AND version = $9`,
-		normalizeID(cardType.ID), normalizeID(cardType.WorldID), cardType.Name,
+		normalizeID(cardType.ID), nullableText(cardType.WorldID), cardType.Name,
 		string(subtypesJSON), string(definitionsJSON), string(cardType.Status),
 		audit.OccurredAt.UTC(), cardType.Version, expectedVersion, nullableString(cardType.SystemKey))
 	if err != nil {
@@ -450,7 +496,7 @@ func (r *PostgresRepository) UpdateCardType(ctx context.Context, cardType CardTy
 	if affected == 0 {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM card_types WHERE id = $1 AND world_id = $2)`,
-			normalizeID(cardType.ID), normalizeID(cardType.WorldID)).Scan(&exists); err != nil {
+			normalizeID(cardType.ID), nullableText(cardType.WorldID)).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -489,8 +535,9 @@ func (r *PostgresRepository) CreateCardTemplate(ctx context.Context, template Ca
 	_, err = tx.ExecContext(ctx, `INSERT INTO card_templates
 		(id, world_id, source_system_template_id, source_system_template_version,
 		 name, type_id, subtype_id, property_values, content_blocks,
-		 status, created_at, updated_at, version)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)`,
+		 status, created_at, updated_at, version, type_scope_key)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,
+			(SELECT scope_key FROM card_types WHERE id = $6))`,
 		normalizeID(template.ID), normalizeID(template.WorldID),
 		nullableText(template.SourceSystemTemplateID), sourceVersion, template.Name,
 		nullableText(template.TypeID), nullableText(template.SubtypeID),
@@ -580,22 +627,6 @@ func (r *PostgresRepository) UpdateCardTemplate(ctx context.Context, template Ca
 		return ErrCardTemplateVersionConflict
 	}
 	if err := insertCardAudit(ctx, tx, audit); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (r *PostgresRepository) SeedStarterCatalog(
-	ctx context.Context,
-	worldID, actorID, correlationID string,
-	occurredAt time.Time,
-) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := catalogseed.SeedPostgres(ctx, tx, worldID, actorID, correlationID, occurredAt); err != nil {
 		return err
 	}
 	return tx.Commit()

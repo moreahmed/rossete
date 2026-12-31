@@ -368,9 +368,9 @@
 			return;
 		}
 
-		await persistDraft(draftPending);
 		saving = true;
 		try {
+			await persistDraft(draftPending);
 			await updateCard(worldId, cardId, patch, capturedEtag);
 			draftReady = false;
 			await removeCardDraft(cardEditDraftKey(worldId, cardId));
@@ -379,7 +379,9 @@
 			if (error instanceof CardApiError) {
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
-					activeType?.propertyDefinitions ?? []
+					activeType?.propertyDefinitions ?? [],
+					form,
+					'edit'
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {

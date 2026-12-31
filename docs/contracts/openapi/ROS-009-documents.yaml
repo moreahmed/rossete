@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Rossete Document Hierarchy API
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     World-scoped document and folder hierarchy contract for ROS-009.
     This API owns hierarchy metadata and lifecycle only. Document body,
@@ -29,6 +29,11 @@ paths:
       responses:
         '200':
           description: Accessible active hierarchy, in stable sibling order.
+          headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
           content:
             application/json:
               schema:
@@ -71,6 +76,11 @@ paths:
       responses:
         '200':
           description: Stable page of accessible nodes, ordered by parent, position, and ID.
+          headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
           content:
             application/json:
               schema:
@@ -96,6 +106,18 @@ paths:
         '201':
           description: Document or folder created.
           headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
+            X-Rossete-Can-Create-Document-Children:
+              $ref: '#/components/headers/CanCreateDocumentChildren'
+            X-Rossete-Can-Update-Document:
+              $ref: '#/components/headers/CanUpdateDocument'
+            X-Rossete-Can-Archive-Document:
+              $ref: '#/components/headers/CanArchiveDocument'
+            X-Rossete-Can-Restore-Document:
+              $ref: '#/components/headers/CanRestoreDocument'
             ETag:
               $ref: '#/components/headers/ETag'
             Location:
@@ -123,6 +145,18 @@ paths:
         '200':
           description: Canonical node representation.
           headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
+            X-Rossete-Can-Create-Document-Children:
+              $ref: '#/components/headers/CanCreateDocumentChildren'
+            X-Rossete-Can-Update-Document:
+              $ref: '#/components/headers/CanUpdateDocument'
+            X-Rossete-Can-Archive-Document:
+              $ref: '#/components/headers/CanArchiveDocument'
+            X-Rossete-Can-Restore-Document:
+              $ref: '#/components/headers/CanRestoreDocument'
             ETag:
               $ref: '#/components/headers/ETag'
           content:
@@ -148,6 +182,18 @@ paths:
         '200':
           description: Node updated.
           headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
+            X-Rossete-Can-Create-Document-Children:
+              $ref: '#/components/headers/CanCreateDocumentChildren'
+            X-Rossete-Can-Update-Document:
+              $ref: '#/components/headers/CanUpdateDocument'
+            X-Rossete-Can-Archive-Document:
+              $ref: '#/components/headers/CanArchiveDocument'
+            X-Rossete-Can-Restore-Document:
+              $ref: '#/components/headers/CanRestoreDocument'
             ETag:
               $ref: '#/components/headers/ETag'
           content:
@@ -172,6 +218,11 @@ paths:
       responses:
         '204':
           description: Node/subtree archived; repeated authorized archive is idempotent.
+          headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -199,6 +250,18 @@ paths:
         '200':
           description: Node moved and sibling positions normalized.
           headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
+            X-Rossete-Can-Create-Document-Children:
+              $ref: '#/components/headers/CanCreateDocumentChildren'
+            X-Rossete-Can-Update-Document:
+              $ref: '#/components/headers/CanUpdateDocument'
+            X-Rossete-Can-Archive-Document:
+              $ref: '#/components/headers/CanArchiveDocument'
+            X-Rossete-Can-Restore-Document:
+              $ref: '#/components/headers/CanRestoreDocument'
             ETag:
               $ref: '#/components/headers/ETag'
           content:
@@ -234,6 +297,18 @@ paths:
         '200':
           description: Node/subtree restored.
           headers:
+            X-Rossete-Can-Create-Documents:
+              $ref: '#/components/headers/CanCreateDocuments'
+            X-Rossete-Can-View-Archived-Documents:
+              $ref: '#/components/headers/CanViewArchivedDocuments'
+            X-Rossete-Can-Create-Document-Children:
+              $ref: '#/components/headers/CanCreateDocumentChildren'
+            X-Rossete-Can-Update-Document:
+              $ref: '#/components/headers/CanUpdateDocument'
+            X-Rossete-Can-Archive-Document:
+              $ref: '#/components/headers/CanArchiveDocument'
+            X-Rossete-Can-Restore-Document:
+              $ref: '#/components/headers/CanRestoreDocument'
             ETag:
               $ref: '#/components/headers/ETag'
           content:
@@ -277,6 +352,24 @@ components:
       description: Optional client-generated UUID used to deduplicate retried node creation.
       schema: { type: string, format: uuid }
   headers:
+    CanCreateDocuments:
+      description: The caller can create nodes at the World root.
+      schema: { type: boolean }
+    CanViewArchivedDocuments:
+      description: The caller can use the archived-items view. Read access still applies to each node.
+      schema: { type: boolean }
+    CanCreateDocumentChildren:
+      description: The active node can accept a child within the depth limit and the caller has effective create permission.
+      schema: { type: boolean }
+    CanUpdateDocument:
+      description: The caller can update the active node or initiate a move. The move still validates the destination and any affected descendants.
+      schema: { type: boolean }
+    CanArchiveDocument:
+      description: The caller can archive the active node, with effective permissions covering the parent and any affected descendants.
+      schema: { type: boolean }
+    CanRestoreDocument:
+      description: The caller can initiate restoration of the archived node and any affected descendants. The destination is validated when restoring.
+      schema: { type: boolean }
     ETag:
       description: Strong resource version ETag used for optimistic concurrency.
       schema: { type: string }

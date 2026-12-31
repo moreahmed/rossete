@@ -9,9 +9,10 @@ import {
 	type Route
 } from '@playwright/test';
 import type { World, WorldPage, WorldPreferences } from '#lib/api/worlds.ts';
+import type { DocumentNode, DocumentTreeNode } from '#lib/api/documents.ts';
 
 const APP_ORIGIN = 'http://127.0.0.1:4173';
-const API_ORIGIN = 'http://127.0.0.1:8080';
+const API_ORIGIN = process.env.ROSSETE_E2E_DOCUMENTS_API ?? 'http://127.0.0.1:8080';
 
 interface LoginResult {
 	token: string;
@@ -96,6 +97,203 @@ function uniqueSuffix(): string {
 	return `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
 }
 
+test('ROS-009 retains hierarchy drafts on validation and stale versions and keeps cached items read-only', async ({
+	page,
+	context
+}) => {
+	const session = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: session.account.id });
+	const worldPath = `/worlds/${world.id}`;
+	const apiPath = `/api/v1${worldPath}`;
+	const documentId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+	const folderId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+	let current: DocumentNode = {
+		id: documentId,
+		worldId: world.id,
+		name: 'First notes',
+		kind: 'document',
+		parentId: folderId,
+		position: 0,
+		status: 'active',
+		archiveOperationId: null,
+		archivedAt: null,
+		createdBy: session.account.id,
+		updatedBy: session.account.id,
+		createdAt: '2026-01-01T12:00:00Z',
+		updatedAt: '2026-01-01T12:00:00Z',
+		version: 1
+	};
+	const caps = {
+		'x-rossete-can-create-documents': 'true',
+		'x-rossete-can-view-archived-documents': 'true',
+		'x-rossete-can-update-document': 'true',
+		'x-rossete-can-archive-document': 'true'
+	};
+	let attempts = 0;
+	let offline = false;
+	await page.route('**/api/v1/worlds**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (url.pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
+		if (url.pathname === `${apiPath}/documents/tree`) {
+			if (offline) return route.abort('internetdisconnected');
+			const root: DocumentTreeNode = {
+				id: folderId,
+				worldId: world.id,
+				kind: 'folder',
+				name: 'Research',
+				parentId: null,
+				position: 0,
+				status: 'active',
+				children: [{ ...current, children: [] }]
+			};
+			return route.fulfill({ json: { roots: [root], truncated: false }, headers: caps });
+		}
+		if (url.pathname === `${apiPath}/documents/${documentId}`) {
+			if (offline) return route.abort('internetdisconnected');
+			if (request.method() === 'PATCH') {
+				attempts += 1;
+				expect(request.postDataJSON()).toEqual({ name: 'Revised notes' });
+				if (attempts === 1) {
+					expect(request.headers()['if-match']).toBe('"1"');
+					return route.fulfill({
+						status: 422,
+						json: {
+							code: 'validation_failed',
+							message: 'Review the document fields.',
+							fieldErrors: { name: ['Check the name.'], unexpected: ['Unexpected field issue.'] }
+						}
+					});
+				}
+				if (attempts === 2) {
+					expect(request.headers()['if-match']).toBe('"1"');
+					current = { ...current, name: 'Remote notes', version: 2 };
+					return route.fulfill({
+						status: 412,
+						json: { code: 'precondition_failed', message: 'The document version changed.' }
+					});
+				}
+				expect(request.headers()['if-match']).toBe('"2"');
+				current = { ...current, name: 'Revised notes', version: 3 };
+			}
+			return route.fulfill({ json: current, headers: { ...caps, etag: `"${current.version}"` } });
+		}
+		return route.continue();
+	});
+
+	await page.goto(`${worldPath}/documents`);
+	const tree = page.getByRole('navigation', { name: 'Document hierarchy' });
+	await expect(tree.getByRole('link', { name: /First notes/ })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Expand Research' }).click();
+	await page.getByRole('searchbox', { name: 'Search documents and folders' }).fill('unknown');
+	await expect(page.getByText('No matching documents or folders.')).toBeVisible();
+	await page.getByRole('searchbox', { name: 'Search documents and folders' }).clear();
+	await tree.getByRole('link', { name: /First notes/ }).click();
+	await page.getByRole('button', { name: 'Rename', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Rename document' });
+	await dialog.getByLabel('Name').fill('Revised notes');
+	await dialog.getByRole('button', { name: 'Rename' }).click();
+	await expect(dialog.getByText('Check the name.')).toBeVisible();
+	await expect(dialog.getByRole('alert')).toContainText('Unexpected field issue.');
+	await dialog.getByRole('button', { name: 'Rename' }).click();
+	await expect(dialog.getByRole('alert')).toContainText('The document version changed.');
+	await expect(dialog.getByLabel('Name')).toHaveValue('Revised notes');
+	await expect(dialog.getByRole('button', { name: 'Rename' })).toBeDisabled();
+	await dialog.getByRole('button', { name: 'Reload current version' }).click();
+	await expect(dialog.getByLabel('Name')).toHaveValue('Revised notes');
+	await dialog.getByRole('button', { name: 'Rename' }).click();
+	await expect(page.getByRole('heading', { name: 'Revised notes' })).toBeVisible();
+
+	offline = true;
+	await page.getByRole('link', { name: 'Active', exact: true }).click();
+	await tree.getByRole('link', { name: /Revised notes/ }).click();
+	await expect(page.getByRole('heading', { name: 'Revised notes' })).toBeVisible();
+	await expect(
+		page.getByText('Documents are read-only until you reconnect.', { exact: false })
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Rename', exact: true })).toHaveCount(0);
+});
+
+test('ROS-009 real server creates, moves, reorders, archives, and restores documents from the workspace', async ({
+	page,
+	context
+}) => {
+	test.skip(
+		process.env.ROSSETE_E2E_DOCUMENTS_LIVE !== '1',
+		'Run explicitly against a disposable database fixture'
+	);
+	const { token } = await loginSuperAdmin(page, context);
+	const authorization = `Bearer ${token}`;
+	const response = await page.request.post(`${API_ORIGIN}/api/v1/worlds`, {
+		headers: { authorization },
+		data: { name: `ROS-009 browser fixture ${uniqueSuffix()}` }
+	});
+	expect(response.ok(), 'Create a World dedicated to this test').toBeTruthy();
+	const world = (await response.json()) as World;
+	const worldPath = `/worlds/${world.id}`;
+	try {
+		await page.goto(worldPath);
+		await page.getByRole('link', { name: 'Documents', exact: true }).click();
+		await page.getByRole('button', { name: 'New folder' }).click();
+		const createFolder = page.getByRole('dialog', { name: 'Create folder' });
+		await createFolder.getByLabel('Name').fill('Research');
+		await createFolder.getByRole('button', { name: 'Create', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Research' })).toBeVisible();
+		await page.getByRole('button', { name: 'Add child document' }).click();
+		const createDocument = page.getByRole('dialog', { name: 'Create document' });
+		await createDocument.getByLabel('Name').fill('Original notes');
+		await createDocument.getByRole('button', { name: 'Create', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Original notes' })).toBeVisible();
+		const canonicalPath = new URL(page.url()).pathname;
+		await page.getByRole('button', { name: 'Rename', exact: true }).click();
+		const rename = page.getByRole('dialog', { name: 'Rename document' });
+		await rename.getByLabel('Name').fill('Research notes');
+		await rename.getByRole('button', { name: 'Rename', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Research notes' })).toBeVisible();
+		expect(new URL(page.url()).pathname).toBe(canonicalPath);
+
+		await page.getByRole('button', { name: 'Move', exact: true }).click();
+		const move = page.getByRole('dialog', { name: 'Move document' });
+		await move.getByLabel('Parent').selectOption('');
+		await move.getByRole('button', { name: 'Move', exact: true }).click();
+		await expect(page.getByRole('status')).toContainText('Location updated.');
+		await page.getByRole('button', { name: 'Move up' }).click();
+		await expect(page.getByRole('status')).toContainText('Order updated.');
+		expect(new URL(page.url()).pathname).toBe(canonicalPath);
+
+		await page.getByRole('button', { name: 'Archive', exact: true }).click();
+		await page
+			.getByRole('dialog', { name: 'Archive document' })
+			.getByRole('button', { name: 'Archive', exact: true })
+			.click();
+		await expect(
+			page
+				.getByRole('navigation', { name: 'Document hierarchy' })
+				.getByRole('link', { name: /Research notes/ })
+		).toHaveCount(0);
+		await page.getByRole('link', { name: 'Archive', exact: true }).click();
+		await page.getByRole('link', { name: /Research notes/ }).click();
+		await page.getByRole('button', { name: 'Restore', exact: true }).click();
+		await page
+			.getByRole('dialog', { name: 'Restore document' })
+			.getByRole('button', { name: 'Restore', exact: true })
+			.click();
+		await expect(page.getByRole('heading', { name: 'Research notes' })).toBeVisible();
+		await expect(page.getByRole('status')).toContainText('Item restored.');
+		expect(new URL(page.url()).pathname).toBe(canonicalPath);
+	} finally {
+		const url = `${API_ORIGIN}/api/v1${worldPath}`;
+		const latest = await page.request.get(url, { headers: { authorization } });
+		const etag = latest.headers()['etag'];
+		if (latest.ok() && etag) {
+			const deleted = await page.request.delete(url, {
+				headers: { authorization, 'if-match': etag }
+			});
+			expect(deleted.ok(), 'Archive the World created for this test').toBeTruthy();
+		}
+	}
+});
+
 function makeWorld(overrides: Partial<World> = {}): World {
 	return {
 		id: '11111111-1111-4111-8111-111111111111',
@@ -158,9 +356,7 @@ async function fulfillJson(
 	});
 }
 
-async function readShellAppearance(
-	page: Page
-): Promise<{ theme: string | null; primary: string }> {
+async function readShellAppearance(page: Page): Promise<{ theme: string | null; primary: string }> {
 	return page.evaluate(() => ({
 		theme: document.documentElement.getAttribute('data-theme'),
 		primary: document.documentElement.style.getPropertyValue('--rs-primary').trim()
@@ -574,10 +770,7 @@ test('settings preserve drafts across validation and conflicts, copy drafts, and
 				latest = getStep === 1 ? baseWorld : serverLatest;
 				return fulfillJson(route, 200, latest, { etag: `"${latest.version}"` });
 			}
-			if (
-				request.method() === 'GET' &&
-				url.pathname === `/api/v1/worlds/${worldId}/preferences`
-			) {
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/preferences`) {
 				const preferences = makePreferences(worldId, {
 					version: latest.version,
 					updatedAt: latest.updatedAt
@@ -837,12 +1030,12 @@ test('non-owner sees no delete confirmation, keeps draft on 403, and gets a safe
 				'You can view these preferences, but only World owners and World admins can change them.'
 			)
 		).toBeVisible();
-		await expect(
-			preferencesSection.getByRole('button', { name: 'Save preferences' })
-		).toHaveCount(0);
-		await expect(
-			preferencesSection.getByRole('button', { name: 'Reset to defaults' })
-		).toHaveCount(0);
+		await expect(preferencesSection.getByRole('button', { name: 'Save preferences' })).toHaveCount(
+			0
+		);
+		await expect(preferencesSection.getByRole('button', { name: 'Reset to defaults' })).toHaveCount(
+			0
+		);
 
 		// World admins are recognized through the server capability header even when
 		// they are not the World owner, without exposing role data in the resource schema.
@@ -1230,22 +1423,20 @@ test('preferences preview drafts, apply appearance after save, and confirm reset
 	await expect(preview).toHaveAttribute('data-preview-dirty', 'false');
 	await expect(preview).toHaveAttribute('data-preview-theme', 'dark');
 	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
-	await expect
-		.poll(() => readShellAppearance(page))
-		.toEqual({ theme: 'dark', primary: '#112233' });
+	await expect.poll(() => readShellAppearance(page)).toEqual({ theme: 'dark', primary: '#112233' });
 
 	await resetButton.click();
 	const resetDialog = page.getByRole('dialog', { name: 'Reset preferences to defaults' });
 	await expect(resetDialog).toBeVisible();
 	await expect(resetDialog).toContainText('removes the World');
-	await expect(resetDialog).toContainText('Contextual AI assistant, Entity Detection, and Auto-linking');
+	await expect(resetDialog).toContainText(
+		'Contextual AI assistant, Entity Detection, and Auto-linking'
+	);
 	await resetDialog.getByRole('button', { name: 'Cancel' }).click();
 	await expect(resetDialog).toBeHidden();
 	await expect(darkRadio).toBeChecked();
 	await expect(assistantCheckbox).not.toBeChecked();
-	await expect
-		.poll(() => readShellAppearance(page))
-		.toEqual({ theme: 'dark', primary: '#112233' });
+	await expect.poll(() => readShellAppearance(page)).toEqual({ theme: 'dark', primary: '#112233' });
 
 	await resetButton.click();
 	await expect(resetDialog).toBeVisible();
@@ -1268,9 +1459,7 @@ test('preferences preview drafts, apply appearance after save, and confirm reset
 	await expect(accentInput).toHaveValue('');
 	await expect(preview).toHaveAttribute('data-preview-theme', 'system');
 	await expect(preview).toHaveAttribute('data-preview-dirty', 'false');
-	await expect
-		.poll(() => readShellAppearance(page))
-		.toEqual({ theme: 'light', primary: '' });
+	await expect.poll(() => readShellAppearance(page)).toEqual({ theme: 'light', primary: '' });
 
 	// Reset is idempotent and reports that defaults were already in effect.
 	await resetButton.click();
@@ -1325,10 +1514,7 @@ test('preferences preserve drafts across conflicts and outages, copy drafts, and
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}`) {
 				return fulfillJson(route, 200, world, { etag: `"${world.version}"` });
 			}
-			if (
-				request.method() === 'GET' &&
-				url.pathname === `/api/v1/worlds/${worldId}/preferences`
-			) {
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/preferences`) {
 				const preferences = serveLatestPreferences ? latestPreferences : initialPreferences;
 				return fulfillJson(route, 200, preferences, preferenceHeaders(preferences));
 			}
@@ -1456,9 +1642,7 @@ test('preferences preserve drafts across conflicts and outages, copy drafts, and
 	await expect(conflictAlert).toBeVisible();
 	await conflictAlert.getByRole('button', { name: 'Reload latest preferences' }).click();
 	await expect(
-		preferencesSection
-			.getByRole('status')
-			.filter({ hasText: 'Latest preferences loaded' })
+		preferencesSection.getByRole('status').filter({ hasText: 'Latest preferences loaded' })
 	).toBeVisible();
 	await expect(preferencesSection.getByRole('radio', { name: /Light/ })).toBeChecked();
 	await expect(assistantCheckbox).not.toBeChecked();
@@ -1533,18 +1717,14 @@ test('preferences show unavailable retry state and safe server permission fallba
 	await expect(preferencesSection.getByRole('alert')).toContainText(
 		'World service is temporarily unavailable'
 	);
-	await expect(
-		preferencesSection.getByRole('button', { name: 'Save preferences' })
-	).toHaveCount(0);
+	await expect(preferencesSection.getByRole('button', { name: 'Save preferences' })).toHaveCount(0);
 	await expect(
 		preferencesSection.getByRole('link', { name: 'Back to active Worlds' })
 	).toBeVisible();
 
 	preferencesUnavailable = false;
 	await preferencesSection.getByRole('button', { name: 'Retry' }).click();
-	await expect(
-		preferencesSection.getByRole('button', { name: 'Save preferences' })
-	).toBeVisible();
+	await expect(preferencesSection.getByRole('button', { name: 'Save preferences' })).toBeVisible();
 	await expect(preferencesSection.getByText('Saved appearance')).toBeVisible();
 	await expect.poll(async () => (await readShellAppearance(page)).theme).not.toBeNull();
 
@@ -1554,12 +1734,10 @@ test('preferences show unavailable retry state and safe server permission fallba
 	await expect(preferencesSection.getByRole('alert')).toContainText(
 		'You do not have permission to update preferences for this World.'
 	);
-	await expect(
-		preferencesSection.getByRole('button', { name: 'Save preferences' })
-	).toHaveCount(0);
-	await expect(
-		preferencesSection.getByRole('button', { name: 'Reset to defaults' })
-	).toHaveCount(0);
+	await expect(preferencesSection.getByRole('button', { name: 'Save preferences' })).toHaveCount(0);
+	await expect(preferencesSection.getByRole('button', { name: 'Reset to defaults' })).toHaveCount(
+		0
+	);
 	await expect(
 		preferencesSection.getByText(
 			'You do not have permission to change preferences for this World. The effective settings are unavailable for editing.'
@@ -1568,7 +1746,10 @@ test('preferences show unavailable retry state and safe server permission fallba
 	expect(preferencePatchAttempts).toBe(1);
 });
 
-test('preferences show deleted and not-found states without controls', async ({ page, context }) => {
+test('preferences show deleted and not-found states without controls', async ({
+	page,
+	context
+}) => {
 	await loginSuperAdmin(page, context);
 	const deletedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 	const missingPreferencesId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
@@ -1596,10 +1777,7 @@ test('preferences show deleted and not-found states without controls', async ({ 
 			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${deletedId}`) {
 				return fulfillJson(route, 200, deletedWorld, { etag: '"2"' });
 			}
-			if (
-				request.method() === 'GET' &&
-				url.pathname === `/api/v1/worlds/${missingPreferencesId}`
-			) {
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${missingPreferencesId}`) {
 				return fulfillJson(route, 200, activeWorld, { etag: '"2"' });
 			}
 			if (request.method() === 'GET' && url.pathname.endsWith('/preferences')) {
@@ -1618,24 +1796,16 @@ test('preferences show deleted and not-found states without controls', async ({ 
 	await expect(deletedSection).toContainText(
 		'Preferences are unavailable because this World is deleted.'
 	);
-	await expect(
-		deletedSection.getByRole('button', { name: 'Save preferences' })
-	).toHaveCount(0);
-	await expect(
-		deletedSection.getByRole('button', { name: 'Reset to defaults' })
-	).toHaveCount(0);
+	await expect(deletedSection.getByRole('button', { name: 'Save preferences' })).toHaveCount(0);
+	await expect(deletedSection.getByRole('button', { name: 'Reset to defaults' })).toHaveCount(0);
 
 	await page.goto(`/worlds/${missingPreferencesId}/settings`);
 	await expect(page.getByRole('heading', { name: 'World settings', level: 1 })).toBeVisible();
 	const missingSection = page.locator('section[aria-labelledby="preferences-heading"]');
 	await expect(missingSection.getByRole('alert')).toContainText('World not found');
-	await expect(
-		missingSection.getByRole('link', { name: 'Back to active Worlds' })
-	).toBeVisible();
+	await expect(missingSection.getByRole('link', { name: 'Back to active Worlds' })).toBeVisible();
 	await expect(missingSection.getByRole('button', { name: 'Retry' })).toHaveCount(0);
-	await expect(
-		missingSection.getByRole('button', { name: 'Save preferences' })
-	).toHaveCount(0);
+	await expect(missingSection.getByRole('button', { name: 'Save preferences' })).toHaveCount(0);
 });
 
 test('super-admin can view, update, persist, switch shell light theme, and reset World preferences against backend', async ({

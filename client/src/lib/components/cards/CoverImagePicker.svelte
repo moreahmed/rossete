@@ -1,20 +1,13 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
-	import { generateUuid } from '#lib/api/cards.ts';
-	import {
-		fetchMediaContent,
-		getMedia,
-		listMedia,
-		uploadMedia,
-		type MediaAsset
-	} from '#lib/api/media.ts';
+	import { getMedia, type MediaAsset } from '#lib/api/media.ts';
 	import { cardErrorText } from '#lib/cards/errors.ts';
 	import {
 		normalizeCoverRotation,
 		type CardFormValues,
 		type CoverRotation
 	} from '#lib/cards/form.ts';
-	import Modal from '#lib/components/Modal.svelte';
+	import MediaImage from '#lib/components/media/MediaImage.svelte';
+	import MediaPicker from '#lib/components/media/MediaPicker.svelte';
 
 	interface Props {
 		values: CardFormValues;
@@ -28,26 +21,11 @@
 	const rotations: CoverRotation[] = [0, 90, 180, 270];
 
 	let previewAsset = $state<MediaAsset | null>(null);
-	let previewUrl = $state<string | null>(null);
 	let previewLoading = $state(false);
 	let previewError = $state<string | null>(null);
 	let previewRetry = $state(0);
 
 	let pickerOpen = $state(false);
-	let mediaQuery = $state('');
-	let mediaAssets = $state<MediaAsset[]>([]);
-	let mediaLoading = $state(false);
-	let mediaLoaded = $state(false);
-	let mediaError = $state<string | null>(null);
-	let mediaCanManage = $state<boolean | null>(null);
-	let mediaSeq = 0;
-	let mediaAbort: AbortController | null = null;
-
-	let uploadFile = $state<File | null>(null);
-	let uploadBusy = $state(false);
-	let uploadError = $state<string | null>(null);
-	let uploadSeq = 0;
-	let uploadAbort: AbortController | null = null;
 
 	let previewRotation = $derived(normalizeCoverRotation(values.coverRotation));
 	let cropRect = $derived.by(() => {
@@ -106,65 +84,10 @@
 	function openPicker() {
 		if (disabled) return;
 		pickerOpen = true;
-		mediaQuery = '';
-		mediaAssets = [];
-		mediaError = null;
-		mediaLoaded = false;
-		mediaLoading = false;
-		mediaCanManage = null;
-		uploadFile = null;
-		uploadError = null;
-		uploadBusy = false;
-		uploadSeq += 1;
-		uploadAbort?.abort();
-		uploadAbort = null;
-		void loadMedia('');
 	}
 
 	function closePicker() {
 		pickerOpen = false;
-		mediaAbort?.abort();
-		mediaAbort = null;
-		mediaSeq += 1;
-		mediaLoading = false;
-		uploadAbort?.abort();
-		uploadAbort = null;
-		uploadSeq += 1;
-		uploadBusy = false;
-	}
-
-	async function loadMedia(query: string) {
-		if (!worldId) {
-			mediaAssets = [];
-			mediaError = 'Choose a World before selecting a cover image.';
-			mediaLoaded = true;
-			mediaLoading = false;
-			return;
-		}
-		mediaAbort?.abort();
-		const controller = new AbortController();
-		mediaAbort = controller;
-		const seq = ++mediaSeq;
-		mediaLoading = true;
-		mediaError = null;
-		try {
-			const result = await listMedia(
-				worldId,
-				{ query, status: 'active', limit: 50 },
-				controller.signal
-			);
-			if (seq !== mediaSeq || controller.signal.aborted) return;
-			mediaAssets = result.page.items;
-			mediaCanManage = result.capabilities.canManage;
-			mediaLoaded = true;
-		} catch (error) {
-			if (seq !== mediaSeq || controller.signal.aborted) return;
-			mediaAssets = [];
-			mediaError = cardErrorText(error);
-			mediaLoaded = true;
-		} finally {
-			if (seq === mediaSeq) mediaLoading = false;
-		}
 	}
 
 	function selectAsset(asset: MediaAsset) {
@@ -179,51 +102,12 @@
 		closePicker();
 	}
 
-	function handleUploadFileChange(event: Event) {
-		const input = event.currentTarget as HTMLInputElement;
-		uploadFile = input.files?.[0] ?? null;
-	}
-
-	async function uploadCover() {
-		if (!uploadFile || uploadBusy) return;
-		if (!worldId) {
-			uploadError = 'Choose a World before uploading a cover image.';
-			return;
-		}
-		uploadAbort?.abort();
-		const controller = new AbortController();
-		uploadAbort = controller;
-		const seq = ++uploadSeq;
-		uploadBusy = true;
-		uploadError = null;
-		try {
-			const result = await uploadMedia(
-				worldId,
-				{ file: uploadFile, idempotencyKey: generateUuid() },
-				controller.signal
-			);
-			if (seq !== uploadSeq || controller.signal.aborted) return;
-			selectAsset(result.asset);
-		} catch (error) {
-			if (seq !== uploadSeq || controller.signal.aborted) return;
-			uploadError = cardErrorText(error);
-		} finally {
-			if (seq === uploadSeq) uploadBusy = false;
-		}
-	}
-
-	onDestroy(() => {
-		mediaAbort?.abort();
-		uploadAbort?.abort();
-	});
-
 	$effect(() => {
 		const mediaId = values.coverMediaId;
 		const currentWorldId = worldId;
 		void previewRetry;
 
 		previewAsset = null;
-		previewUrl = null;
 		previewError = null;
 
 		if (!mediaId || !currentWorldId) {
@@ -233,19 +117,13 @@
 
 		previewLoading = true;
 		const controller = new AbortController();
-		let objectUrl: string | null = null;
 		let active = true;
 
 		void (async () => {
 			try {
-				const [asset, content] = await Promise.all([
-					getMedia(currentWorldId, mediaId, controller.signal),
-					fetchMediaContent(currentWorldId, mediaId, 'original', controller.signal)
-				]);
+				const asset = await getMedia(currentWorldId, mediaId, controller.signal);
 				if (!active || controller.signal.aborted) return;
-				objectUrl = URL.createObjectURL(content.blob);
 				previewAsset = asset;
-				previewUrl = objectUrl;
 				previewLoading = false;
 			} catch (error) {
 				if (!active || controller.signal.aborted) return;
@@ -257,7 +135,6 @@
 		return () => {
 			active = false;
 			controller.abort();
-			if (objectUrl) URL.revokeObjectURL(objectUrl);
 		};
 	});
 </script>
@@ -297,19 +174,23 @@
 				<div
 					class="relative mx-auto flex aspect-video w-full max-w-sm items-center justify-center overflow-hidden rounded-lg border border-border bg-surface-2"
 				>
-					{#if previewUrl}
-						<img
-							src={previewUrl}
+					{#key previewRetry}
+						<MediaImage
+							{worldId}
+							mediaId={values.coverMediaId}
+							variant="original"
 							alt="Cover preview"
-							class="max-h-full max-w-full object-contain"
-							style={`transform: rotate(${previewRotation}deg);`}
+							imgClass="max-h-full max-w-full object-contain"
+							imgStyle={`transform: rotate(${previewRotation}deg);`}
+							fallbackClass="flex h-full w-full items-center justify-center p-3 text-center text-xs text-muted-foreground"
+							retryable={true}
 						/>
-						{#if cropRect}
-							<div
-								class="pointer-events-none absolute border border-white/80"
-								style={`left: ${cropRect.left}%; top: ${cropRect.top}%; width: ${cropRect.width}%; height: ${cropRect.height}%; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);`}
-							></div>
-						{/if}
+					{/key}
+					{#if cropRect && previewAsset}
+						<div
+							class="pointer-events-none absolute border border-white/80"
+							style={`left: ${cropRect.left}%; top: ${cropRect.top}%; width: ${cropRect.width}%; height: ${cropRect.height}%; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);`}
+						></div>
 					{/if}
 				</div>
 				{#if previewLoading}
@@ -471,113 +352,16 @@
 	{/if}
 </div>
 
-<Modal
-	id="cover-image-picker"
-	open={pickerOpen}
-	title="Choose cover image"
-	description="Pick an existing World media image or upload a new image to use as the Card cover."
-	onclose={closePicker}
->
-	<div class="space-y-4">
-		<form
-			class="flex flex-wrap items-end gap-2"
-			onsubmit={(event) => {
-				event.preventDefault();
-				void loadMedia(mediaQuery);
-			}}
-		>
-			<div class="min-w-0 flex-1">
-				<label for="cover-media-search" class="block text-xs font-medium text-muted-foreground">
-					Search media
-				</label>
-				<input
-					id="cover-media-search"
-					type="search"
-					class="rs-control mt-1 w-full px-3 py-2 text-sm"
-					bind:value={mediaQuery}
-					{disabled}
-				/>
-			</div>
-			<button
-				type="submit"
-				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
-				{disabled}
-			>
-				Search media
-			</button>
-		</form>
-
-		{#if mediaLoading}
-			<p role="status" class="text-xs text-subtle">Loading media images…</p>
-		{:else if mediaError}
-			<div role="alert" class="flex flex-wrap items-center gap-2 text-xs text-danger">
-				<span>Unable to load media images. {mediaError}</span>
-				<button
-					type="button"
-					class="rounded-md border border-danger/50 px-2 py-0.5 text-xs font-medium hover:bg-danger/10 disabled:opacity-60"
-					{disabled}
-					onclick={() => void loadMedia(mediaQuery)}
-				>
-					Retry media list
-				</button>
-			</div>
-		{:else if mediaLoaded && mediaAssets.length === 0}
-			<p class="text-sm text-muted-foreground">
-				{mediaQuery.trim()
-					? `No active media images found for "${mediaQuery.trim()}".`
-					: 'No active media images found yet.'}
-			</p>
-		{:else if mediaAssets.length > 0}
-			<ul class="max-h-64 space-y-2 overflow-y-auto pr-1">
-				{#each mediaAssets as asset (asset.id)}
-					<li>
-						<button
-							type="button"
-							class="flex w-full flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-left text-sm text-foreground hover:bg-surface-hover disabled:opacity-60"
-							aria-pressed={values.coverMediaId === asset.id}
-							{disabled}
-							onclick={() => selectAsset(asset)}
-						>
-							<span class="min-w-0 truncate font-medium">{asset.name}</span>
-							<span class="text-xs text-muted-foreground">
-								{asset.width} × {asset.height}
-							</span>
-						</button>
-					</li>
-				{/each}
-			</ul>
-		{/if}
-
-		{#if mediaCanManage !== false}
-			<div class="space-y-2 border-t border-border pt-4">
-				<label for="cover-media-upload" class="block text-xs font-medium text-muted-foreground">
-					Choose an image to upload
-				</label>
-				<input
-					id="cover-media-upload"
-					type="file"
-					class="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-border file:bg-surface-2 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-surface-hover disabled:opacity-60"
-					accept="image/jpeg,image/png,image/webp,image/gif"
-					disabled={uploadBusy || disabled}
-					onchange={handleUploadFileChange}
-				/>
-				<div class="flex flex-wrap items-center gap-2">
-					<button
-						type="button"
-						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-60"
-						disabled={!uploadFile || uploadBusy || disabled}
-						onclick={() => void uploadCover()}
-					>
-						Upload image
-					</button>
-					{#if uploadBusy}
-						<p role="status" class="text-xs text-subtle">Uploading image…</p>
-					{/if}
-				</div>
-				{#if uploadError}
-					<p role="alert" class="text-xs text-danger">{uploadError}</p>
-				{/if}
-			</div>
-		{/if}
-	</div>
-</Modal>
+{#if pickerOpen}
+	<MediaPicker
+		{worldId}
+		open={pickerOpen}
+		title="Choose cover image"
+		description="Pick an existing World media image or upload a new image to use as the Card cover."
+		idPrefix="cover-media"
+		selectedId={values.coverMediaId}
+		{disabled}
+		onclose={closePicker}
+		onselect={selectAsset}
+	/>
+{/if}

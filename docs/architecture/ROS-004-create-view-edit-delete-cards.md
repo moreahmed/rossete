@@ -23,7 +23,7 @@ Creators need a consistent way to create and maintain structured knowledge in th
 ### In scope
 
 - Create, list, search, view, update, and remove Cards inside an active World.
-- Select and manage World-specific Card types and subtypes.
+- Select system or World Card types and subtypes, and manage World-owned definitions.
 - Store aliases, a cover-image reference and crop/rotation metadata, typed properties, and content blocks.
 - Preserve Card references from documents, content blocks, and other Cards when a Card is removed.
 - Enforce account status, World membership, World role, and applicable document permissions.
@@ -43,7 +43,7 @@ Creators need a consistent way to create and maintain structured knowledge in th
 
 1. **Cards are canonical World-scoped entities.** A Card has one stable ID and one `worldId`. Documents and Cards refer to that ID; the client must not duplicate a Card as an alternate source of truth.
 2. **Card CRUD is distinct from document editing.** Structured Card fields use regular API mutations. Content blocks follow the document/block model and are validated by the block-type registry; they are not treated as arbitrary HTML or a separate document.
-3. **Card types and subtypes are World-scoped.** A World may define and change its own types and subtypes. Card property definitions are typed and associated with a type. Templates remain a separate capability.
+3. **Cards can use system or World classifications.** The platform publishes types and subtypes with IDs shared across Worlds. A World may define and change its own types and subtypes. Card property definitions are associated with the selected type. [ROS-005/ROS-006](./ROS-005-006-card-type-template-catalog.md) defines catalog ownership and template resolution.
 4. **Removal is soft deletion.** Deleting a Card marks it deleted and removes it from ordinary lists and lookups. Its row, authorship, media references, and inbound/outbound references remain. No permanent purge is defined here.
 5. **References do not cascade.** A property or block referring to a deleted Card retains its target ID and renders as unavailable/deleted. Restoring is not exposed by this feature; adding Card restoration requires a separate product decision.
 6. **World is the context boundary.** The current application selects a World in its workspace shell; there is no separate persisted workspace entity in ROS-002. A Card, its parent document, media asset, and referenced Cards must belong to the same World.
@@ -80,7 +80,7 @@ All operations require an authenticated active account. The server derives World
 | `parentDocumentId` | UUID/null | Optional placement in the World document hierarchy |
 | `name` | string | Required, trimmed, 1–200 characters |
 | `aliases` | string[] | Trimmed, non-empty, unique within this Card, bounded count and length |
-| `typeId` | UUID/null | Active Card type in the same World; null for a first-class untyped Card |
+| `typeId` | UUID/null | System type or a type owned by the Card's World. Null for an untyped Card. |
 | `subtypeId` | UUID/null | Subtype belonging to `typeId`, if selected; must be null when typeId is null |
 | `coverImage` | object/null | Media asset ID and validated crop/rotation; binary data is not stored here |
 | `properties` | object | Values validated against the Card type's property definitions |
@@ -122,10 +122,10 @@ The complete OpenAPI contract is [ROS-004-cards.yaml](../contracts/openapi/ROS-0
 | `GET` | `/worlds/{worldId}/cards/{cardId}` | Retrieve a visible active Card and its canonical content |
 | `PATCH` | `/worlds/{worldId}/cards/{cardId}` | Update mutable fields with `If-Match`; returns updated Card and `ETag` |
 | `DELETE` | `/worlds/{worldId}/cards/{cardId}` | Soft-delete a Card with `If-Match`; returns `204` |
-| `GET` | `/worlds/{worldId}/card-types` | List active types/subtypes and definitions available for selection |
+| `GET` | `/worlds/{worldId}/card-types` | List available system and World type/subtype definitions |
 | `POST` | `/worlds/{worldId}/card-types` | Create a World-specific type with subtypes/property definitions |
-| `PATCH` | `/worlds/{worldId}/card-types/{typeId}` | Update a type with `If-Match` |
-| `DELETE` | `/worlds/{worldId}/card-types/{typeId}` | Archive an unused type with `If-Match` |
+| `PATCH` | `/worlds/{worldId}/card-types/{typeId}` | Update a World-owned type with `If-Match` |
+| `DELETE` | `/worlds/{worldId}/card-types/{typeId}` | Archive a World-owned type with `If-Match` |
 
 ### Contract and consistency rules
 
@@ -151,7 +151,7 @@ Add a Cards collection and detail/editor surfaces within the active World. The r
 3. **View:** present the canonical Card details, cover image, properties (none for untyped Cards), blocks, and links to referenced Cards. The type display clearly indicates when a Card is untyped.
 4. **Edit:** edit fields through a local draft; save using the latest ETag. Changing a typed Card to untyped requires explicit confirmation and explicit clearing of typed properties; never discard them silently. Keep content blocks in their document-owned editor/sync flow. Cover-image selection/replacement/removal uses the same picker and preview flow as creation.
 5. **Delete:** explain that the Card will be removed from normal views while existing references are retained; require explicit confirmation.
-6. **Configure types:** authorized World owners/admins can create and edit types, subtypes, and property definitions, or archive an unused type.
+6. **Configure types:** authorized World owners/admins can create, edit, and archive World-owned definitions. System definitions are read-only.
 
 ### UI states and draft behavior
 
@@ -181,7 +181,7 @@ The UI may optimistically update cached list presentation only when it can roll 
 ### Persistence and synchronization
 
 - PostgreSQL is the source of truth. Store Card metadata and typed properties in relational/JSONB structures with World and type foreign keys; keep large media bytes in the media subsystem.
-- Enforce same-World constraints for type, subtype, parent, media, and Card-reference IDs at the application boundary and, where practical, database constraints.
+- Allow a Card to use a system type or a type owned by its World. Require any subtype to belong to the selected type. Enforce same-World constraints for parent, media, and Card-reference IDs at the application boundary and, where practical, database constraints.
 - Update a Card and its audit row in one transaction, incrementing its `version`.
 - Store soft-deletion status and timestamp without cascading into referenced content.
 - Use an idempotency key for retried offline Card creation so one queued create cannot produce duplicates. The key is scoped to caller and World and retained for a bounded retry window.
@@ -192,7 +192,7 @@ The UI may optimistically update cached list presentation only when it can roll 
 
 - Trim the required name and aliases; enforce documented length/count limits.
 - If `typeId` is null, require `subtypeId` null and `properties` empty; the Card remains a valid first-class untyped Card.
-- If `typeId` is non-null, require an active type and valid subtype in the same World.
+- For a new classification, require an active system or same-World type and require any selected subtype to be active under that type.
 - Converting a typed Card to untyped requires an explicit atomic patch setting `typeId=null`, `subtypeId=null`, and `properties={}` when typed properties exist. Reject conversion that would discard properties implicitly.
 - Validate property keys, value types, required values, and select options against the active type definition.
 - Validate references and parent/media assets belong to the same World and are accessible to the caller.
@@ -248,7 +248,7 @@ All failures use the shared error envelope and actionable safe messages. The cli
 
 - An authorized member can create a Card in the selected World, retrieve it, update it, and remove it.
 - Unauthorized members cannot infer the existence or contents of inaccessible Cards from list/search/API behavior.
-- Card type, subtype, media, parent, property, and block references cannot cross World boundaries.
+- System type IDs can be used consistently across Worlds. World-owned definitions and media, parent, property, and block references must belong to the Card's World.
 - Card fields and property values persist and are consistent across Card views and every consumer using the canonical Card ID.
 - Deleting a Card hides it from ordinary lists but preserves inbound references as unavailable/deleted references and does not delete associated documents or media.
 - A stale mutation returns `412` without overwriting server content; the client retains the full draft.

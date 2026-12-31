@@ -27,6 +27,17 @@ export interface CardTemplateFormValues {
 export type CardTemplateSelection =
 	{ source: 'world'; template: CardTemplate } | { source: 'system'; template: SystemCardTemplate };
 
+export function systemTemplateType(
+	cardTypes: CardType[],
+	typeKey: string | null
+): CardType | undefined {
+	if (typeKey === null) return undefined;
+	return (
+		cardTypes.find((type) => type.scope === 'system' && type.systemKey === typeKey) ??
+		cardTypes.find((type) => type.systemKey === typeKey)
+	);
+}
+
 export function cardTemplateSelectionKey(selection: CardTemplateSelection): string {
 	return selection.source === 'system' ? `system:${selection.template.id}` : selection.template.id;
 }
@@ -326,12 +337,17 @@ function propertyKeyFromField(field: string): string | null {
 	return null;
 }
 
-export function mapCardTemplateFieldErrors(fieldErrors: FieldError[]): {
+export function mapCardTemplateFieldErrors(
+	fieldErrors: FieldError[],
+	definitions: CardPropertyDefinition[],
+	blockCount: number
+): {
 	mapped: Record<string, string>;
 	unmapped: string[];
 } {
 	const mapped: Record<string, string> = {};
 	const unmapped: string[] = [];
+	const definitionKeys = new Set(definitions.map((definition) => definition.key));
 
 	const assign = (field: string, message: string) => {
 		if (mapped[field]) mapped[field] = `${mapped[field]} ${message}`;
@@ -344,24 +360,19 @@ export function mapCardTemplateFieldErrors(fieldErrors: FieldError[]): {
 			field === 'name' ||
 			field === 'typeId' ||
 			field === 'subtypeId' ||
-			field === 'status' ||
-			field === 'propertyValues' ||
-			field === 'sourceSystemTemplateId' ||
-			field === 'templateSource' ||
-			field === 'templateSourceSystemTemplateId' ||
-			field === 'templateSourceSystemTemplateVersion' ||
-			field === 'request'
+			field === 'propertyValues'
 		) {
 			assign(field, item.message);
 		} else if (field.startsWith('propertyValues') || field.startsWith('properties')) {
 			const key = propertyKeyFromField(field);
-			if (key) assign(`property.${key}`, item.message);
+			if (key && definitionKeys.has(key)) assign(`property.${key}`, item.message);
 			else unmapped.push(`${field}: ${item.message}`);
 		} else if (field === 'contentBlocks') {
 			assign('contentBlocks', item.message);
 		} else if (field.startsWith('contentBlocks[')) {
 			const indexMatch = /^contentBlocks\[(\d+)\]/.exec(field);
-			if (indexMatch) assign(`block.${indexMatch[1]}`, item.message);
+			if (indexMatch && Number(indexMatch[1]) < blockCount)
+				assign(`block.${indexMatch[1]}`, item.message);
 			else unmapped.push(`${field}: ${item.message}`);
 		} else {
 			unmapped.push(`${field}: ${item.message}`);

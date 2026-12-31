@@ -171,6 +171,12 @@ A game-development team might instead define:
 Each type can have its own template, making newly created Cards follow a
 consistent structure.
 
+The platform publishes shared system Card types, subtypes, and reusable
+templates for every World. Catalog updates are available to existing and
+new Worlds. World members can create their own definitions and duplicate
+system templates into editable World templates. Cards created with shared
+definitions belong to the World where they are created.
+
 ### 4.4 Properties System
 
 Properties provide structured information about a Card without requiring

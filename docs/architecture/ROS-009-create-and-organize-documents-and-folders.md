@@ -194,6 +194,8 @@ Folders and documents use the same fields. Folder content is represented by chil
 
 Add a hierarchical Document sidebar to the selected World workspace. The sidebar is available only inside the active World and is filtered by server capability.
 
+Successful responses expose the caller?s World-level capabilities to create root nodes and view archived items. Node detail and successful mutations that return a node also expose its create-child, update, archive, and restore capabilities. Update permission enables the move control for the source. The server validates the destination and affected descendants during the move. The client uses these capabilities to show available controls, and each mutation independently rechecks permission.
+
 ### Core flows
 
 1. **Browse:** load the World tree, expand/collapse folders and documents, search locally or through the server, and navigate to a node.

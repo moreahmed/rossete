@@ -151,6 +151,7 @@ function makeCardType(worldId: string, overrides: Partial<CardType> = {}): CardT
 	return {
 		id: '33333333-3333-4333-8333-333333333333',
 		worldId,
+		scope: 'world',
 		systemKey: null,
 		name: 'Character',
 		subtypes: makeSubtypes(),
@@ -402,6 +403,107 @@ test('Cards list supports loading, pagination, filters, empty, no-match, and una
 	await expect(page.getByRole('link', { name: 'Create Card' }).first()).toBeVisible();
 });
 
+test('cached Card reads are labeled, read-only, and revalidated when the connection returns', async ({
+	page,
+	context
+}) => {
+	const session = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: session.account.id });
+	const worldId = world.id;
+	const card = makeCard(worldId, { name: 'Cached Card', typeId: null, subtypeId: null });
+	const cardsPath = `/worlds/${worldId}/cards`;
+	const caps = {
+		'x-rossete-can-create-cards': 'true',
+		'x-rossete-can-update-cards': 'true',
+		'x-rossete-can-delete-cards': 'true'
+	};
+	let offline = false;
+	let removed = false;
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const url = new URL(route.request().url());
+			if (offline) return route.abort('internetdisconnected');
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (url.pathname === `/api/v1/worlds/${worldId}/card-types`)
+				return fulfillJson(route, 200, { items: [] }, caps);
+			if (url.pathname === `/api/v1${cardsPath}`)
+				return fulfillJson(route, 200, cardPage(removed ? [] : [card]), caps);
+			if (url.pathname === `/api/v1${cardsPath}/${card.id}`)
+				return removed
+					? fulfillJson(route, 404, { code: 'not_found', message: 'Card not found.' })
+					: fulfillJson(route, 200, card, caps);
+			return route.continue();
+		}
+	);
+
+	await page.goto(cardsPath);
+	await page.getByRole('link', { name: card.name }).click();
+	await expect(page.getByRole('heading', { name: card.name })).toBeVisible();
+
+	offline = true;
+	await page.goBack();
+	await expect(page.getByRole('status')).toContainText('Showing previously loaded Cards.');
+	await page.getByRole('link', { name: card.name }).click();
+	await expect(page.getByRole('status')).toContainText('Showing the previously loaded Card.');
+	await expect(page.getByRole('heading', { name: card.name })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Delete Card' })).toHaveCount(0);
+
+	offline = false;
+	removed = true;
+	await page.evaluate(() => window.dispatchEvent(new Event('online')));
+	await expect(page.getByRole('alert')).toContainText('Card not found');
+	await expect(page.getByRole('heading', { name: card.name })).toHaveCount(0);
+});
+
+test('an unchanged offline create retries with the original idempotency key on reconnect', async ({
+	page,
+	context
+}) => {
+	const session = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: session.account.id });
+	const worldId = world.id;
+	const card = makeCard(worldId, { name: 'Pending Card', typeId: null, subtypeId: null });
+	const cardsPath = `/worlds/${worldId}/cards`;
+	const requests: { key: string | undefined; body: unknown }[] = [];
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (url.pathname === `/api/v1/worlds/${worldId}/card-types`)
+				return fulfillJson(route, 200, { items: [] }, { 'x-rossete-can-create-cards': 'true' });
+			if (url.pathname === `/api/v1/worlds/${worldId}/card-templates`)
+				return fulfillJson(route, 200, { items: [] });
+			if (url.pathname === `/api/v1${cardsPath}` && request.method() === 'POST') {
+				requests.push({ key: request.headers()['idempotency-key'], body: request.postDataJSON() });
+				return requests.length === 1
+					? route.abort('internetdisconnected')
+					: fulfillJson(route, 201, card);
+			}
+			if (url.pathname === `/api/v1${cardsPath}/${card.id}`) return fulfillJson(route, 200, card);
+			return route.continue();
+		}
+	);
+
+	await page.goto(`${cardsPath}/new`);
+	await page.getByLabel('Name', { exact: false }).first().fill(card.name);
+	await page.evaluate(() =>
+		Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+	);
+	await page.getByRole('button', { name: 'Create Card' }).click();
+	await expect(page.getByRole('button', { name: 'Retry create' })).toBeEnabled();
+	expect(requests).toHaveLength(1);
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+		window.dispatchEvent(new Event('online'));
+	});
+	await expect(page.getByRole('heading', { name: card.name })).toBeVisible();
+	expect(requests[0].key).toBeTruthy();
+	expect(requests).toEqual([requests[0], requests[0]]);
+});
+
 test('create form validates, keeps and restores draft, retries with one idempotency key, and saves typed Card', async ({
 	page,
 	context
@@ -418,6 +520,7 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	const newCardId = '48888888-8888-4888-8888-888888888888';
 	const rivalCard = makeCard(worldId, { id: rivalId, name: 'Rival Name', aliases: [] });
 	let createdCard: Card | null = null;
+	let documentAttempts = 0;
 	let postAttempts = 0;
 	const idempotencyKeys: string[] = [];
 	const postBodies: unknown[] = [];
@@ -428,6 +531,17 @@ test('create form validates, keeps and restores draft, retries with one idempote
 			const request = route.request();
 			const url = new URL(request.url());
 			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (request.method() === 'GET' && url.pathname === `/api/v1/worlds/${worldId}/documents`) {
+				expect(url.searchParams.get('kind')).toBe('document');
+				documentAttempts += 1;
+				if (documentAttempts === 1) return fulfillJson(route, 503, { code: 'service_unavailable' });
+				return fulfillJson(route, 200, {
+					items: [
+						{ id: parentId, worldId, kind: 'document', status: 'active', name: 'Harbor Notes' }
+					],
+					nextCursor: null
+				});
+			}
 			if (
 				request.method() === 'GET' &&
 				url.pathname === `/api/v1/worlds/${worldId}/card-templates`
@@ -467,7 +581,8 @@ test('create form validates, keeps and restores draft, retries with one idempote
 						message: 'Request validation failed.',
 						fieldErrors: [
 							{ field: 'name', message: 'Name is rejected by server.' },
-							{ field: 'properties.unknownKey', message: 'Unknown property.' }
+							{ field: 'properties.unknownKey', message: 'Unknown property.' },
+							null
 						]
 					});
 				}
@@ -527,7 +642,12 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	await page.locator('#card-name').fill('Ember');
 	await page.locator('#card-type').selectOption(type.id);
 	await page.locator('#card-subtype').selectOption(subtypeId);
-	await page.locator('#card-parent-document').fill(parentId);
+	await page.getByRole('button', { name: 'Browse documents' }).click();
+	const documentPicker = page.getByRole('dialog', { name: 'Choose a parent document' });
+	await expect(documentPicker.getByRole('alert')).toContainText('Unable to load documents');
+	await documentPicker.getByRole('button', { name: 'Retry' }).click();
+	await documentPicker.getByRole('button', { name: 'Harbor Notes' }).click();
+	await expect(page.locator('#card-parent-document')).toHaveValue(parentId);
 	await page.locator('#card-alias-0').fill('The Ember');
 	await page.getByRole('button', { name: 'Add alias' }).click();
 	await page.locator('#card-alias-1').fill('Ashborn');
@@ -573,6 +693,9 @@ test('create form validates, keeps and restores draft, retries with one idempote
 	await page.getByRole('button', { name: 'Create Card' }).click();
 	await expect(page.locator('#card-name-error')).toHaveText('Name is rejected by server.');
 	await expect(page.getByRole('alert')).toContainText('properties.unknownKey: Unknown property.');
+	await expect(page.getByRole('alert')).toContainText(
+		'The service returned an incomplete validation error.'
+	);
 	await expect(page.locator('#card-name')).toHaveValue('Ember');
 	expect(postAttempts).toBe(1);
 
@@ -1093,6 +1216,7 @@ test('Card type management validates, preserves drafts, edits subtype IDs, archi
 				const created: CardType = {
 					id: typeId,
 					worldId,
+					scope: 'world',
 					systemKey: null,
 					name: typeof body.name === 'string' ? body.name : '',
 					subtypes: [{ id: subtypeId, name: 'Guild', status: 'active' }],
@@ -1586,7 +1710,7 @@ test('permissions hide mutation controls, detail 404 is safe, and capability fal
 	await expect(page.getByRole('button', { name: 'Archive Character' })).toHaveCount(0);
 	await expect(
 		page.getByText(
-			'You can view active Card types, but only World owners or administrators with Card-type management permission can create, edit, archive, or reactivate them.'
+			'You can view active Card types. World type changes require Card-type management permission.'
 		)
 	).toBeVisible();
 });
@@ -2670,7 +2794,7 @@ test('typed to untyped conversion confirms before clearing, sends atomic patch, 
 	expect(patchEtags[1]).toBe('"1"');
 });
 
-test('Card creation chooser lists system and World templates, applies system templates, and duplicates to the World with draft preservation', async ({
+test('Card creation chooser lists system and World templates, applies system templates, and opens the confirmed World duplicate for editing', async ({
 	page,
 	context
 }) => {
@@ -2702,6 +2826,23 @@ test('Card creation chooser lists system and World templates, applies system tem
 		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }],
 		version: 3
 	});
+	const newlyPublishedTemplate = makeSystemTemplate({
+		id: '57777777-7777-4777-8777-777777777783',
+		name: 'System Waystation',
+		typeKey: 'location',
+		subtypeKey: 'waystation'
+	});
+	const waystationId = '22222222-2222-4222-8222-222222222283';
+	const locationType = makeCardType(worldId, {
+		id: '33333333-3333-4333-8333-333333333383',
+		worldId: null,
+		scope: 'system',
+		systemKey: 'location',
+		name: 'Location',
+		subtypes: [{ id: waystationId, name: 'Waystation', status: 'active' }],
+		propertyDefinitions: []
+	});
+	let publishedTypeAvailable = false;
 	const makeWorldTemplate = (overrides: Partial<CardTemplate>): CardTemplate => ({
 		id: worldTemplateId,
 		worldId,
@@ -2736,7 +2877,28 @@ test('Card creation chooser lists system and World templates, applies system tem
 					message: 'System template catalog is temporarily unavailable.'
 				});
 			}
-			return fulfillJson(route, 200, { items: [systemTemplate] });
+			return fulfillJson(route, 200, { items: [systemTemplate, newlyPublishedTemplate] });
+		}
+		if (
+			request.method() === 'POST' &&
+			url.pathname === `/api/v1/system/card-templates/${newlyPublishedTemplate.id}/apply`
+		) {
+			expect(url.searchParams.get('worldId')).toBe(worldId);
+			if (publishedTypeAvailable) {
+				return fulfillJson(route, 200, {
+					templateId: newlyPublishedTemplate.id,
+					templateVersion: newlyPublishedTemplate.version,
+					templateSource: 'system',
+					typeId: locationType.id,
+					subtypeId: waystationId,
+					properties: {},
+					contentBlocks: []
+				});
+			}
+			return fulfillJson(route, 409, {
+				code: 'system_template_unresolved',
+				message: 'The system Card template’s Card type is unavailable in this World.'
+			});
 		}
 		if (
 			request.method() === 'POST' &&
@@ -2782,7 +2944,7 @@ test('Card creation chooser lists system and World templates, applies system tem
 				return fulfillJson(
 					route,
 					200,
-					{ items: [charType] },
+					{ items: publishedTypeAvailable ? [charType, locationType] : [charType] },
 					{ 'x-rossete-can-create-cards': 'true', 'x-rossete-can-manage-card-types': 'true' }
 				);
 			}
@@ -2822,30 +2984,11 @@ test('Card creation chooser lists system and World templates, applies system tem
 				worldTemplates = [...worldTemplates, created];
 				return fulfillJson(route, 201, created, { etag: '"1"' });
 			}
-			if (
-				request.method() === 'POST' &&
-				url.pathname === `/api/v1/worlds/${worldId}/card-templates/${duplicatedTemplateId}/apply`
-			) {
-				worldApplyAttempts += 1;
-				return fulfillJson(
-					route,
-					200,
-					{
-						templateId: duplicatedTemplateId,
-						templateVersion: 1,
-						templateSource: 'world',
-						templateSourceSystemTemplateId: systemTemplateId,
-						templateSourceSystemTemplateVersion: 3,
-						typeId: charTypeId,
-						subtypeId: heroId,
-						properties: { bio: 'Catalog bio', age: 37 },
-						contentBlocks: [
-							{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }
-						]
-					},
-					{ etag: '"1"' }
-				);
+			if (url.pathname === `/api/v1/worlds/${worldId}/card-templates/${duplicatedTemplateId}`) {
+				const duplicate = worldTemplates.find((template) => template.id === duplicatedTemplateId);
+				return fulfillJson(route, 200, duplicate, { etag: '"1"' });
 			}
+			if (url.pathname.endsWith('/apply')) worldApplyAttempts += 1;
 			return route.continue();
 		}
 	);
@@ -2867,12 +3010,18 @@ test('Card creation chooser lists system and World templates, applies system tem
 	await expect(systemListAlert).toHaveCount(0);
 	await page.locator('#card-name').fill('System Draft');
 	await page.locator('#card-type').selectOption(charTypeId);
-	await expect(chooser.locator('option')).toHaveCount(3);
-	await expect(chooser.locator('option').nth(1)).toContainText('System Investigator');
-	await expect(chooser.locator('option').nth(1)).toContainText('System');
-	await expect(chooser.locator('option').nth(2)).toContainText('World Investigator');
-	await expect(chooser.locator('option').nth(2)).toContainText('World');
+	await expect(chooser.locator('optgroup[label="System templates"] option')).toHaveCount(2);
+	await expect(chooser.locator('optgroup[label="World templates"] option')).toContainText(
+		'World Investigator'
+	);
 	expect(systemListAttempts).toBe(2);
+
+	await chooser.selectOption(`system:${newlyPublishedTemplate.id}`);
+	await expect(page.getByRole('alert')).toContainText(
+		'Choose another template or continue with the current draft.'
+	);
+	await expect(page.locator('#card-name')).toHaveValue('System Draft');
+	await expect(page.locator('#card-type')).toHaveValue(charTypeId);
 
 	await chooser.selectOption(`system:${systemTemplateId}`);
 	const applyAlert = page.getByRole('alert').filter({
@@ -2916,12 +3065,14 @@ test('Card creation chooser lists system and World templates, applies system tem
 	expect(duplicateAttempts).toBe(1);
 
 	await duplicateButton.click();
-	await expect(
-		page.getByText(/duplicated to this World as the World custom template "System Investigator"/)
-	).toBeVisible();
+	await expect(page).toHaveURL(new RegExp(`/cards/types\\?editTemplate=${duplicatedTemplateId}$`));
+	await expect(page.getByLabel('Template name')).toHaveValue('System Investigator');
+	await expect(page.getByLabel('Bio')).toHaveValue('Catalog bio');
+	await page.goBack();
+	await expect(page.getByText(/Draft restored from this browser/)).toBeVisible();
 	await expect(page.locator('#card-name')).toHaveValue('System Draft');
 	await expect(page.locator('#card-property-0')).toHaveValue('Catalog bio');
-	await expect(chooser).toHaveValue(duplicatedTemplateId);
+	await expect(chooser).toHaveValue(`system:${systemTemplateId}`);
 	expect(duplicateAttempts).toBe(2);
 	expect(duplicateBodies[1]).toEqual({
 		name: 'System Investigator',
@@ -2929,7 +3080,107 @@ test('Card creation chooser lists system and World templates, applies system tem
 		propertyValues: { bio: 'Catalog bio', age: 37 },
 		contentBlocks: [{ id: systemBlockId, type: 'text', data: { text: 'System template block' } }]
 	});
-	expect(worldApplyAttempts).toBe(1);
+	expect(worldApplyAttempts).toBe(0);
+
+	publishedTypeAvailable = true;
+	await chooser.selectOption(`system:${newlyPublishedTemplate.id}`);
+	await expect(page.locator('#card-type')).toHaveValue(locationType.id);
+	await expect(page.locator('#card-type option:checked')).toHaveText('Location (System)');
+	await expect(page.locator('#card-subtype')).toHaveValue(waystationId);
+	await expect(page.locator('#card-name')).toHaveValue('System Draft');
+});
+
+test('system and legacy World types coexist, with system types read-only and legacy Cards still editable', async ({
+	page,
+	context
+}) => {
+	const session = await loginSuperAdmin(page, context);
+	const world = makeWorld({ ownerAccountId: session.account.id });
+	const worldId = world.id;
+	const legacyType = makeCardType(worldId, { name: 'Location', systemKey: 'location' });
+	const globalType = makeCardType(worldId, {
+		id: '33333333-3333-4333-8333-333333333389',
+		worldId: null,
+		scope: 'system',
+		name: 'Location',
+		systemKey: 'location',
+		subtypes: [
+			{ id: '22222222-2222-4222-8222-222222222289', name: 'Waystation', status: 'active' }
+		],
+		propertyDefinitions: []
+	});
+	const legacyCard = makeCard(worldId, {
+		typeId: legacyType.id,
+		subtypeId: legacyType.subtypes[0].id,
+		properties: { age: 100 }
+	});
+	const globalCard = makeCard(worldId, {
+		id: '44444444-4444-4444-8444-444444444489',
+		name: 'North Waystation',
+		typeId: globalType.id,
+		subtypeId: globalType.subtypes[0].id
+	});
+	const apiPath = `/api/v1/worlds/${worldId}`;
+	const caps = {
+		'x-rossete-can-create-cards': 'true',
+		'x-rossete-can-update-cards': 'true',
+		'x-rossete-can-manage-card-types': 'true'
+	};
+	await page.route(
+		(url) => isWorldsApi(url),
+		async (route) => {
+			const url = new URL(route.request().url());
+			if (await mockWorldBasics(route, url, world, worldId)) return;
+			if (url.pathname === `${apiPath}/card-types`)
+				return fulfillJson(route, 200, { items: [legacyType, globalType] }, caps);
+			if (url.pathname === `${apiPath}/card-templates`)
+				return fulfillJson(route, 200, { items: [] }, caps);
+			if (url.pathname === `${apiPath}/cards/${legacyCard.id}`)
+				return fulfillJson(route, 200, legacyCard, caps);
+			if (url.pathname === `${apiPath}/cards/${globalCard.id}`)
+				return fulfillJson(route, 200, globalCard, caps);
+			if (url.pathname === `${apiPath}/cards` && route.request().method() === 'POST') {
+				expect(route.request().postDataJSON()).toMatchObject({
+					name: globalCard.name,
+					typeId: globalType.id,
+					subtypeId: globalCard.subtypeId
+				});
+				return fulfillJson(route, 201, globalCard);
+			}
+			return route.continue();
+		}
+	);
+
+	const cardsPath = `/worlds/${worldId}/cards`;
+	await page.goto(`${cardsPath}/types`);
+	const systemTypeRow = page.getByRole('listitem').filter({
+		has: page.getByText('System · Read-only', { exact: true })
+	});
+	await expect(systemTypeRow).toContainText('Waystation');
+	await expect(systemTypeRow.getByRole('button', { name: /Edit|Archive/ })).toHaveCount(0);
+	await expect(
+		systemTypeRow.getByRole('button', { name: 'Create a new template for Location' })
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Edit Location', exact: true })).toHaveCount(1);
+	await expect(page.getByRole('button', { name: 'Archive subtype Hero' })).toBeVisible();
+
+	await page.goto(`${cardsPath}/${legacyCard.id}/edit`);
+	await expect(page.locator('#card-type option:checked')).toHaveText('Location (World)');
+	await expect(
+		page
+			.locator('#card-type optgroup option, #card-type > option')
+			.filter({ hasText: 'Location (System)' })
+	).toHaveCount(1);
+	await expect(page.locator('#card-subtype option:checked')).toHaveText('Hero');
+	await expect(page.locator('#card-property-0')).toHaveValue('100');
+
+	await page.goto(`${cardsPath}/new`);
+	await page.locator('#card-name').fill(globalCard.name);
+	await page.locator('#card-type').selectOption(globalType.id);
+	await page.locator('#card-subtype').selectOption(globalType.subtypes[0].id);
+	await page.getByRole('button', { name: 'Create Card' }).click();
+	await expect(page.getByRole('heading', { name: globalCard.name, exact: true })).toBeVisible();
+	await expect(page.getByText('Location (System)', { exact: true }).first()).toBeVisible();
 });
 
 test('System Card templates stay immutable, duplicate only after confirmation, and untyped World templates create and edit', async ({

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { readCardResource } from '#lib/cards/read-cache.ts';
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -47,6 +48,7 @@
 		isCardTemplateFormPristine,
 		mapCardTemplateFieldErrors,
 		normalizeCardTemplateForm,
+		systemTemplateType,
 		validateCardTemplateForm,
 		type CardTemplateFormValues
 	} from '#lib/cards/templates.ts';
@@ -91,6 +93,7 @@
 
 	let templates = $state<CardTemplate[]>([]);
 	let templatesLoading = $state(false);
+	let cachedCatalog = $state(false);
 	let templateLoadError = $state<string | null>(null);
 	let reactivatingTemplateId = $state<string | null>(null);
 
@@ -190,13 +193,16 @@
 	let reactivatingTypeId = $state<string | null>(null);
 
 	let canManage = $derived(
-		!permissionDenied &&
+		!cachedCatalog &&
+			!permissionDenied &&
 			(capabilities.canManageTypes ??
 				(Boolean(world) &&
 					(data.session.isSuperAdmin || data.session.account?.id === world?.ownerAccountId)))
 	);
 	let activeTypes = $derived(types.filter((type) => type.status !== 'archived'));
-	let archivedTypes = $derived(canManage ? types.filter((type) => type.status === 'archived') : []);
+	let archivedTypes = $derived(
+		canManage ? types.filter((type) => type.scope !== 'system' && type.status === 'archived') : []
+	);
 	let activeFormSubtypeCount = $derived(
 		form.subtypes.filter((subtype) => subtype.status !== 'archived').length
 	);
@@ -281,7 +287,7 @@
 
 	function systemTemplateTypeLabel(template: SystemCardTemplate): string {
 		if (template.typeKey === null) return 'Untyped';
-		return types.find((type) => type.systemKey === template.typeKey)?.name ?? template.typeKey;
+		return systemTemplateType(types, template.typeKey)?.name ?? template.typeKey;
 	}
 
 	function systemTemplateSubtypeLabel(template: SystemCardTemplate): string {
@@ -294,10 +300,7 @@
 		label: string;
 		value: string;
 	}[] {
-		const type =
-			template.typeKey === null
-				? null
-				: (types.find((entry) => entry.systemKey === template.typeKey) ?? null);
+		const type = systemTemplateType(types, template.typeKey);
 		const definitions = type?.propertyDefinitions ?? [];
 		const entries = definitions.map((definition) => ({
 			key: definition.key,
@@ -434,6 +437,7 @@
 			}
 		}
 		for (const type of loadedTypes) {
+			if (type.scope === 'system') continue;
 			const key = cardTypeEditDraftKey(id, type.id);
 			const draft = await readCardDraft<CardTypeFormValues>(key);
 			if (seq !== requestSeq) return;
@@ -567,6 +571,7 @@
 	async function loadPage(id: string) {
 		const seq = ++requestSeq;
 		loading = true;
+		cachedCatalog = false;
 		loadError = null;
 		permissionDenied = false;
 		pageAlert = null;
@@ -599,39 +604,62 @@
 			canManageTypes: null
 		};
 		try {
-			const templatesPromise = listCardTemplates(id, { includeArchived: true }).then(
-				(result) => ({ result, error: null as unknown }),
-				(error: unknown) => ({ result: null, error })
-			);
-			const systemTemplatesPromise = listSystemCardTemplates().then(
-				(result) => ({ result, error: null as unknown }),
-				(error: unknown) => ({ result: null, error })
-			);
-			const [worldResult, typesResult, templateOutcome, systemTemplateOutcome] = await Promise.all([
-				fetchWorld(id),
-				listCardTypes(id, { includeArchived: true }),
-				templatesPromise,
-				systemTemplatesPromise
+			const account = data.session.account?.id;
+			const [worldRead, typeRead, templateOutcome, systemTemplateOutcome] = await Promise.all([
+				readCardResource(account, id, ['world'], () => fetchWorld(id)),
+				readCardResource(account, id, ['types', 'with-archived'], () =>
+					listCardTypes(id, { includeArchived: true })
+				),
+				readCardResource(account, id, ['templates', 'with-archived'], () =>
+					listCardTemplates(id, { includeArchived: true })
+				).then(
+					(read) => ({ read, error: null }),
+					(error: unknown) => ({ read: null, error })
+				),
+				readCardResource(account, id, ['system-templates'], listSystemCardTemplates).then(
+					(read) => ({ read, error: null }),
+					(error: unknown) => ({ read: null, error })
+				)
 			]);
+			const worldResult = worldRead.value;
+			const typesResult = typeRead.value;
 			if (seq !== requestSeq) return;
+			cachedCatalog = Boolean(
+				worldRead.cached ||
+				typeRead.cached ||
+				templateOutcome.read?.cached ||
+				systemTemplateOutcome.read?.cached
+			);
 			world = worldResult.world;
 			types = typesResult.items;
 			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
-			if (templateOutcome.result) {
-				templates = templateOutcome.result.items;
-				capabilities = mergeCapabilities(capabilities, templateOutcome.result.capabilities);
+			if (templateOutcome.read) {
+				templates = templateOutcome.read.value.items;
+				capabilities = mergeCapabilities(capabilities, templateOutcome.read.value.capabilities);
 			} else {
 				templates = [];
 				templateLoadError = `Unable to load Card templates. ${cardErrorText(templateOutcome.error)}`;
 			}
-			if (systemTemplateOutcome.result) {
-				systemTemplates = systemTemplateOutcome.result.items;
+			if (systemTemplateOutcome.read) {
+				systemTemplates = systemTemplateOutcome.read.value.items;
 				systemTemplateLoadError = null;
 			} else {
 				systemTemplates = [];
 				systemTemplateLoadError = `Unable to load system Card templates. ${cardErrorText(systemTemplateOutcome.error)}`;
 			}
-			await restoreDraftOnLoad(id, seq, types, templates);
+			if (!cachedCatalog) {
+				const editTemplateId = page.url.searchParams.get('editTemplate');
+				if (!editTemplateId) {
+					await restoreDraftOnLoad(id, seq, types, templates);
+				} else {
+					const template = templates.find((entry) => entry.id === editTemplateId);
+					if (template && canManage) {
+						await openEditTemplateForm(template);
+					} else {
+						pageAlert = 'The requested Card template editor is unavailable.';
+					}
+				}
+			}
 		} catch (error) {
 			if (seq !== requestSeq) return;
 			loadError = toCardPageError(error, 'Unable to load Card types', 'World not found');
@@ -769,7 +797,7 @@
 	}
 
 	async function openEditForm(type: CardType) {
-		if (!canManage || loadingForm || saving) return;
+		if (!canManage || type.scope === 'system' || loadingForm || saving) return;
 		pageAlert = null;
 		pageStatus = null;
 		loadingForm = true;
@@ -980,7 +1008,7 @@
 
 	async function submitForm(event: SubmitEvent) {
 		event.preventDefault();
-		if (saving || !worldId) return;
+		if (saving || !worldId || editingType?.scope === 'system') return;
 
 		generalError = null;
 		conflictMessage = null;
@@ -1059,7 +1087,7 @@
 	}
 
 	async function openArchive(type: CardType) {
-		if (!canManage || archiving) return;
+		if (!canManage || type.scope === 'system' || archiving) return;
 		pageAlert = null;
 		pageStatus = null;
 		archiveError = null;
@@ -1132,7 +1160,7 @@
 	}
 
 	async function reactivateType(type: CardType) {
-		if (!canManage || typeActionBusy) return;
+		if (!canManage || type.scope === 'system' || typeActionBusy) return;
 		pageAlert = null;
 		pageStatus = null;
 		reactivatingTypeId = type.id;
@@ -1167,7 +1195,7 @@
 	}
 
 	async function openArchiveSubtype(type: CardType, subtype: CardSubtype) {
-		if (!canManage || typeActionBusy) return;
+		if (!canManage || type.scope === 'system' || typeActionBusy) return;
 		pageAlert = null;
 		pageStatus = null;
 		subtypeArchiveError = null;
@@ -1267,7 +1295,7 @@
 	}
 
 	async function reactivateSubtype(type: CardType, subtype: CardSubtype) {
-		if (!canManage || typeActionBusy) return;
+		if (!canManage || type.scope === 'system' || typeActionBusy) return;
 		pageAlert = null;
 		pageStatus = null;
 		subtypeReactivatingId = subtype.id;
@@ -1584,9 +1612,9 @@
 			return;
 		}
 
-		await persistTemplateDraft();
 		templateSaving = true;
 		try {
+			await persistTemplateDraft();
 			if (templateFormMode === 'create') {
 				const result = await createCardTemplate(
 					worldId,
@@ -1629,15 +1657,15 @@
 			}
 		} catch (error) {
 			if (error instanceof CardApiError) {
-				const { mapped, unmapped } = mapCardTemplateFieldErrors(error.fieldErrors);
+				const { mapped, unmapped } = mapCardTemplateFieldErrors(
+					error.fieldErrors,
+					type?.propertyDefinitions ?? [],
+					templateForm.contentBlocks.length
+				);
 				templateFieldErrors = mapped;
-				const generalMapped = [mapped.status, mapped.request, mapped.typeId]
-					.filter(Boolean)
-					.join(' ');
 				if (isCardConflict(error)) {
 					templateConflictMessage = cardErrorText(error);
-					templateGeneralError =
-						[unmapped.join(' '), generalMapped].filter(Boolean).join(' ') || null;
+					templateGeneralError = unmapped.join(' ') || null;
 				} else if (isCardOfflineError(error)) {
 					templateDraftPending = true;
 					templateGeneralError = `${operationErrorMessage(error, unmapped)} The Card template draft is pending and has not been saved to the server. Retry when the connection returns.`;
@@ -1645,12 +1673,9 @@
 					Object.keys(mapped).length === 0 ||
 					unmapped.length > 0 ||
 					error.status === 401 ||
-					error.status === 403 ||
-					generalMapped
+					error.status === 403
 				) {
-					templateGeneralError = [operationErrorMessage(error, unmapped), generalMapped]
-						.filter(Boolean)
-						.join(' ');
+					templateGeneralError = operationErrorMessage(error, unmapped);
 				} else {
 					templateGeneralError = unmapped.length > 0 ? unmapped.join(' ') : null;
 				}
@@ -1670,8 +1695,9 @@
 		const seq = templateViewSeq;
 		templateViewOpen = true;
 		templateView = template;
-		templateViewLoading = true;
+		templateViewLoading = !cachedCatalog;
 		templateViewError = null;
+		if (cachedCatalog) return;
 		try {
 			const result = await getCardTemplate(worldId, template.id);
 			if (seq !== templateViewSeq) return;
@@ -1868,6 +1894,18 @@
 	<title>Card types · Cards · {world?.name ?? 'World'} · Rossete</title>
 </svelte:head>
 
+<svelte:window
+	ononline={() => {
+		if (cachedCatalog) void loadPage(worldId);
+	}}
+/>
+
+{#if cachedCatalog}
+	<p role="status" class="mb-4 text-sm text-warning">
+		Connection unavailable. Showing previously loaded Card types and templates.
+	</p>
+{/if}
+
 <div class="space-y-6">
 	<nav aria-label="Breadcrumb" class="text-xs text-muted-foreground">
 		<a href={resolve('/worlds')} class="hover:text-foreground">Worlds</a>
@@ -1888,8 +1926,7 @@
 			<p class="text-xs font-semibold tracking-[0.18em] text-primary uppercase">Cards</p>
 			<h1 class="mt-2 text-3xl font-semibold tracking-tight text-foreground">Card types</h1>
 			<p class="mt-2 text-sm leading-6 text-muted-foreground">
-				Configure World-specific Card types, subtypes, and typed property definitions. Archiving
-				preserves existing Cards and archived definitions can be reactivated by authorized managers.
+				System types are shared across Worlds. World managers can configure this World’s own types.
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2">
@@ -1995,8 +2032,7 @@
 				role="status"
 				class="rounded-lg border border-border bg-surface-2 px-4 py-3 text-sm text-muted-foreground"
 			>
-				You can view active Card types, but only World owners or administrators with Card-type
-				management permission can create, edit, archive, or reactivate them.
+				You can view active Card types. World type changes require Card-type management permission.
 			</p>
 		{/if}
 
@@ -2716,13 +2752,8 @@
 			{:else}
 				<ul class="divide-y divide-border">
 					{#each systemTemplates as template (template.id)}
-						{@const typeLabel =
-							template.typeKey === null
-								? 'Untyped'
-								: (types.find((entry) => entry.systemKey === template.typeKey)?.name ??
-									template.typeKey)}
-						{@const subtypeLabel =
-							template.typeKey === null ? 'No subtype' : (template.subtypeKey ?? 'No subtype')}
+						{@const typeLabel = systemTemplateTypeLabel(template)}
+						{@const subtypeLabel = systemTemplateSubtypeLabel(template)}
 						<li class="p-4">
 							<div class="flex flex-wrap items-start justify-between gap-4">
 								<div class="min-w-0 flex-1">
@@ -2805,15 +2836,12 @@
 					<p class="mt-1 max-w-xl text-sm leading-6 text-muted-foreground">
 						{#if canManage}
 							{#if types.length > 0}
-								All Card types are archived. Reactivate one below, or create a new active Card type
-								before creating Cards.
+								All Card types are archived. Reactivate one below or create a Card type.
 							{:else}
-								Create a Card type before creating Cards. Card types define which subtypes and typed
-								properties are available in this World.
+								Card types define which subtypes and typed properties are available in this World.
 							{/if}
 						{:else}
-							This World does not have any active Card types yet. A World owner or administrator
-							must configure Card types before Cards can be created.
+							This World has no active Card types. You can still create an untyped Card.
 						{/if}
 					</p>
 				</div>
@@ -2823,7 +2851,8 @@
 						{@const activeSubtypes = type.subtypes.filter(
 							(subtype) => subtype.status !== 'archived'
 						)}
-						{@const archivedSubtypes = canManage
+						{@const canManageType = canManage && type.scope !== 'system'}
+						{@const archivedSubtypes = canManageType
 							? type.subtypes.filter((subtype) => subtype.status === 'archived')
 							: []}
 						<li class="p-4">
@@ -2831,6 +2860,11 @@
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-2">
 										<h3 class="text-base font-semibold text-foreground">{type.name}</h3>
+										{#if type.scope === 'system'}
+											<span class="text-xs text-muted-foreground">System · Read-only</span>
+										{:else if type.systemKey}
+											<span class="text-xs text-muted-foreground">World</span>
+										{/if}
 										<span
 											class="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-muted-foreground"
 										>
@@ -2848,7 +2882,7 @@
 															class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2 py-0.5"
 														>
 															<span>{subtype.name}</span>
-															{#if canManage}
+															{#if canManageType}
 																<button
 																	type="button"
 																	class="rounded px-1 text-[0.68rem] font-medium text-danger underline decoration-danger/50 underline-offset-2 hover:no-underline disabled:opacity-60"
@@ -2871,7 +2905,7 @@
 															class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5"
 														>
 															<span>{subtype.name} (archived)</span>
-															{#if canManage}
+															{#if canManageType}
 																<button
 																	type="button"
 																	class="rounded px-1 text-[0.68rem] font-medium text-primary underline decoration-primary/50 underline-offset-2 hover:no-underline disabled:opacity-60"
@@ -3038,7 +3072,7 @@
 										{/if}
 									</div>
 								</div>
-								{#if canManage}
+								{#if canManageType}
 									<div class="flex flex-wrap items-center gap-2">
 										<button
 											type="button"

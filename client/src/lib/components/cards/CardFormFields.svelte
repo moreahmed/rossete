@@ -1,10 +1,12 @@
 <script lang="ts">
+	import ParentDocumentPicker from '#lib/components/cards/ParentDocumentPicker.svelte';
 	import { onMount } from 'svelte';
 	import { listCards, type Card, type CardType, type ContentBlock } from '#lib/api/cards.ts';
 	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
 	import { cardErrorText } from '#lib/cards/errors.ts';
 	import { type CardFormValues } from '#lib/cards/form.ts';
 	import { propertyKindLabel } from '#lib/cards/types.ts';
+	import { cardTypeLabel } from '#lib/cards/util.ts';
 	import BlockEditor from '#lib/components/cards/BlockEditor.svelte';
 	import BlockList from '#lib/components/cards/BlockList.svelte';
 	import CardReferencePicker from '#lib/components/cards/CardReferencePicker.svelte';
@@ -343,7 +345,7 @@
 					<option value="">No type</option>
 					{#each typeChoices as type (type.id)}
 						<option value={type.id} disabled={type.status === 'archived'}>
-							{type.name}{type.status === 'archived' ? ' (archived)' : ''}
+							{cardTypeLabel(type)}
 						</option>
 					{/each}
 				</select>
@@ -431,6 +433,14 @@
 						{errors.parentDocumentId}
 					</p>
 				{/if}
+				<ParentDocumentPicker
+					{worldId}
+					{disabled}
+					selectedId={values.parentDocumentId}
+					onSelect={(id: string) => {
+						values.parentDocumentId = id;
+					}}
+				/>
 			</div>
 		</div>
 

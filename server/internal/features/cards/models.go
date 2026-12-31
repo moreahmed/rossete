@@ -75,10 +75,18 @@ type CardPropertyDefinition struct {
 	Options  []string     `json:"options,omitempty"`
 }
 
-// CardType is a World-scoped Card category with subtypes and property definitions.
+type CardTypeScope string
+
+const (
+	CardTypeScopeSystem CardTypeScope = "system"
+	CardTypeScopeWorld  CardTypeScope = "world"
+)
+
+// CardType is a shared system or World-owned category with subtypes and properties.
 type CardType struct {
 	ID                  string                   `json:"id"`
-	WorldID             string                   `json:"worldId"`
+	WorldID             *string                  `json:"worldId"`
+	Scope               CardTypeScope            `json:"scope"`
 	SystemKey           *string                  `json:"systemKey"`
 	Name                string                   `json:"name"`
 	Subtypes            []CardSubtype            `json:"subtypes"`
@@ -223,19 +231,19 @@ func (r UpdateCardTypeRequest) Empty() bool {
 
 // CardTemplate is a World-scoped reusable initial Card structure.
 type CardTemplate struct {
-	ID                           string             `json:"id"`
-	WorldID                      string             `json:"worldId"`
-	SourceSystemTemplateID       *string            `json:"sourceSystemTemplateId"`
-	SourceSystemTemplateVersion  *int               `json:"sourceSystemTemplateVersion"`
-	Name                         string             `json:"name"`
-	TypeID                       *string            `json:"typeId"`
-	SubtypeID                    *string            `json:"subtypeId"`
-	PropertyValues               map[string]any     `json:"propertyValues"`
-	ContentBlocks                []ContentBlock     `json:"contentBlocks"`
-	Status                       CardTemplateStatus `json:"status"`
-	CreatedAt                    time.Time          `json:"createdAt"`
-	UpdatedAt                    time.Time          `json:"updatedAt"`
-	Version                      int                `json:"version"`
+	ID                          string             `json:"id"`
+	WorldID                     string             `json:"worldId"`
+	SourceSystemTemplateID      *string            `json:"sourceSystemTemplateId"`
+	SourceSystemTemplateVersion *int               `json:"sourceSystemTemplateVersion"`
+	Name                        string             `json:"name"`
+	TypeID                      *string            `json:"typeId"`
+	SubtypeID                   *string            `json:"subtypeId"`
+	PropertyValues              map[string]any     `json:"propertyValues"`
+	ContentBlocks               []ContentBlock     `json:"contentBlocks"`
+	Status                      CardTemplateStatus `json:"status"`
+	CreatedAt                   time.Time          `json:"createdAt"`
+	UpdatedAt                   time.Time          `json:"updatedAt"`
+	Version                     int                `json:"version"`
 }
 
 // SystemCardTemplate is an immutable platform-owned template available to all
@@ -252,16 +260,16 @@ type SystemCardTemplate struct {
 
 // CreateCardTemplateRequest is the payload for POST /card-templates.
 type CreateCardTemplateRequest struct {
-	Name                 string
-	TypeID               *string
-	TypeIDSet            bool
-	SubtypeID            *string
-	SubtypeIDSet         bool
+	Name                   string
+	TypeID                 *string
+	TypeIDSet              bool
+	SubtypeID              *string
+	SubtypeIDSet           bool
 	SourceSystemTemplateID *string
-	PropertyValues       map[string]any
-	PropertyValuesSet    bool
-	ContentBlocks        []ContentBlock
-	ContentBlocksSet     bool
+	PropertyValues         map[string]any
+	PropertyValuesSet      bool
+	ContentBlocks          []ContentBlock
+	ContentBlocksSet       bool
 }
 
 // UpdateCardTemplateRequest is the merge-patch payload for PATCH Card templates.
@@ -447,7 +455,7 @@ func cloneCard(card Card) Card {
 	cloned.TypeID = cloneStringPtr(card.TypeID)
 	cloned.SubtypeID = cloneStringPtr(card.SubtypeID)
 	cloned.CoverImage = cloneCoverImage(card.CoverImage)
-	cloned.Aliases = append([]string(nil), card.Aliases...)
+	cloned.Aliases = append([]string{}, card.Aliases...)
 	cloned.Properties = cloneProperties(card.Properties)
 	cloned.ContentBlocks = cloneContentBlocks(card.ContentBlocks)
 	cloned.DeletedAt = cloneTimePtr(card.DeletedAt)
@@ -463,6 +471,11 @@ func normalizeSubtypeStatus(status CardSubtypeStatus) CardSubtypeStatus {
 
 func cloneCardType(cardType CardType) CardType {
 	cloned := cardType
+	cloned.WorldID = cloneStringPtr(cardType.WorldID)
+	cloned.Scope = CardTypeScopeWorld
+	if cloned.WorldID == nil {
+		cloned.Scope = CardTypeScopeSystem
+	}
 	cloned.SystemKey = cloneStringPtr(cardType.SystemKey)
 	cloned.Subtypes = make([]CardSubtype, len(cardType.Subtypes))
 	for index, subtype := range cardType.Subtypes {

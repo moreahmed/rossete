@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -88,7 +89,7 @@ func TestHTTPCardTypeValidationAndLifecycle(t *testing.T) {
 	if rec.Header().Get("Location") != "/api/v1/worlds/"+cardWorldID+"/card-types/"+cardType.ID {
 		t.Fatalf("type Location = %q", rec.Header().Get("Location"))
 	}
-	if cardType.WorldID != cardWorldID || cardType.Name != "Species" || len(cardType.Subtypes) != 2 ||
+	if cardType.Scope != CardTypeScopeWorld || cardType.WorldID == nil || *cardType.WorldID != cardWorldID || cardType.Name != "Species" || len(cardType.Subtypes) != 2 ||
 		cardType.Subtypes[0].Name != "Human" || cardType.Subtypes[1].Name != "Elf" ||
 		cardType.Subtypes[0].ID == "" || cardType.Subtypes[1].ID == "" ||
 		cardType.Subtypes[0].Status != CardSubtypeStatusActive || cardType.Subtypes[1].Status != CardSubtypeStatusActive ||
@@ -122,7 +123,7 @@ func TestHTTPCardTypeValidationAndLifecycle(t *testing.T) {
 
 	// Listing returns only active types, sorted by name, with viewer capabilities.
 	archivedSeed := CardType{
-		ID: "50000000-0000-4000-8000-000000000001", WorldID: cardWorldID, Name: "A Archived",
+		ID: "50000000-0000-4000-8000-000000000001", WorldID: testStringPtr(cardWorldID), Name: "A Archived",
 		Subtypes: []CardSubtype{}, PropertyDefinitions: []CardPropertyDefinition{},
 		Status: CardTypeStatusArchived, Version: 2,
 	}
@@ -135,7 +136,7 @@ func TestHTTPCardTypeValidationAndLifecycle(t *testing.T) {
 		rec.Header().Get("X-Rossete-Can-Create-Cards") != "false" {
 		t.Fatalf("viewer type capability headers = %v", rec.Header())
 	}
-	items := decodeCardTypeList(t, rec)
+	items := decodeWorldCardTypeList(t, rec)
 	if len(items) != 1 || items[0].ID != cardType.ID {
 		t.Fatalf("active type list = %+v", items)
 	}
@@ -329,7 +330,7 @@ func TestHTTPCardTypeValidationAndLifecycle(t *testing.T) {
 	}
 	// Archived types disappear from the active list.
 	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/card-types", "viewer", "", nil)
-	if items := decodeCardTypeList(t, rec); len(items) != 0 {
+	if items := decodeWorldCardTypeList(t, rec); len(items) != 0 {
 		t.Fatalf("archived type present in list: %+v", items)
 	}
 
@@ -642,13 +643,13 @@ func TestHTTPCardTypeManagementListAndPatchReactivation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("viewer list status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	items := decodeCardTypeList(t, rec)
+	items := decodeWorldCardTypeList(t, rec)
 	if len(items) != 1 || len(items[0].Subtypes) != 1 || items[0].Subtypes[0].ID != activeSubtype.ID {
 		t.Fatalf("normal list leaked archived subtypes: %+v", items)
 	}
 	// Viewers cannot opt into archived definitions.
 	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/card-types?includeArchived=true", "viewer", "", nil)
-	if items := decodeCardTypeList(t, rec); len(items) != 1 || len(items[0].Subtypes) != 1 {
+	if items := decodeWorldCardTypeList(t, rec); len(items) != 1 || len(items[0].Subtypes) != 1 {
 		t.Fatalf("viewer management list leaked archived subtypes: %+v", items)
 	}
 	// Managers can include archived subtypes for administration.
@@ -656,7 +657,7 @@ func TestHTTPCardTypeManagementListAndPatchReactivation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("manager list status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	items = decodeCardTypeList(t, rec)
+	items = decodeWorldCardTypeList(t, rec)
 	if len(items) != 1 || len(items[0].Subtypes) != 2 ||
 		subtypeByID(t, items[0], retiredSubtype.ID).Status != CardSubtypeStatusArchived {
 		t.Fatalf("manager list missing archived subtype: %+v", items)
@@ -669,7 +670,7 @@ func TestHTTPCardTypeManagementListAndPatchReactivation(t *testing.T) {
 		t.Fatalf("archive type status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/card-types?includeArchived=true", "admin", "", nil)
-	items = decodeCardTypeList(t, rec)
+	items = decodeWorldCardTypeList(t, rec)
 	if len(items) != 1 || items[0].ID != cardType.ID || items[0].Status != CardTypeStatusArchived {
 		t.Fatalf("manager list missing archived type: %+v", items)
 	}
@@ -694,4 +695,15 @@ func TestHTTPCardTypeManagementListAndPatchReactivation(t *testing.T) {
 		subtypeByID(t, reactivated, retiredSubtype.ID).Status != CardSubtypeStatusArchived {
 		t.Fatalf("unexpected reactivated type: %+v", reactivated)
 	}
+}
+
+func decodeWorldCardTypeList(t *testing.T, rec *httptest.ResponseRecorder) []CardType {
+	t.Helper()
+	result := make([]CardType, 0)
+	for _, cardType := range decodeCardTypeList(t, rec) {
+		if cardType.Scope == CardTypeScopeWorld {
+			result = append(result, cardType)
+		}
+	}
+	return result
 }

@@ -45,6 +45,13 @@ func forbidden(message string) *ServiceError {
 	return &ServiceError{Status: http.StatusForbidden, Code: "forbidden", Message: message}
 }
 
+func systemCardTypeReadOnly() *ServiceError {
+	return &ServiceError{
+		Status: http.StatusForbidden, Code: "system_card_type_read_only",
+		Message: "System Card types are read-only.",
+	}
+}
+
 func notFound(code, message string) *ServiceError {
 	return &ServiceError{Status: http.StatusNotFound, Code: code, Message: message}
 }

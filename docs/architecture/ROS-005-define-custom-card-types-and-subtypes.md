@@ -36,7 +36,7 @@ Each World needs its own vocabulary for classifying Cards. Creators must be able
 - Reusable Card templates and AI-assisted Guided Templates (separate template capability; SRS §4.3 and FR-007).
 - Multi-level subtype trees; a subtype belongs to exactly one type.
 - Cross-World/global type libraries, type import/export, and type sharing.
-- Treating the starter catalog as immutable global definitions. The starter catalog is copied into each World and becomes editable World-owned content.
+- Publishing or mutating system definitions. The [shared catalog design](./ROS-005-006-card-type-template-catalog.md) defines the immutable system types and subtypes shown next to World-owned definitions.
 - Bulk reassignment or transformation of existing Cards after a type-definition change.
 - Permanent deletion or reuse of archived identifiers.
 
@@ -50,7 +50,7 @@ Every mutation of a type or its subtypes uses the type's ETag and increments its
 
 ## Product and architecture decisions
 
-1. **Definitions belong to a World.** Each type has one immutable World ID and is visible only in that World. Types and subtypes are not account-global or shared by copying across Worlds.
+1. **Custom definitions belong to a World.** Each custom type has one immutable owning World. Published system types appear alongside the local definitions and are read-only. Legacy World definitions retain their IDs and World ownership.
 2. **One canonical definition is reused.** Cards store stable `typeId` and optional `subtypeId`; they do not copy type/subtype names. Reads resolve current names and status from the canonical definition.
 3. **Only active definitions are selectable for new assignments.** Active members can view active type/subtype choices. Archived definitions are omitted from normal selection lists but remain available in detail/administrative reads for rendering historical Cards.
 4. **Archiving preserves existing Cards.** A type can be archived even when Cards reference it. Those Cards remain readable and may be edited without changing the archived type/subtype assignment. New Cards cannot select an archived type or subtype, and an existing Card cannot be switched to an archived assignment. This resolves ROS-004's ambiguity between archival preserving existing Cards and archiving only unused types.
@@ -84,8 +84,9 @@ All operations require an authenticated active account. The server resolves Worl
 | Field | Type | Notes |
 |---|---|---|
 | `id` | UUID | Immutable stable identifier |
-| `worldId` | UUID | Immutable owning World |
-| `name` | string | Required, trimmed, 1–120 characters; unique case-insensitively among active types in the World |
+| `scope` | enum | `system`, `world` |
+| `worldId` | UUID/null | Immutable owning World UUID for a World type. Null for a system type. |
+| `name` | string | Required, trimmed, 1–120 characters. World names are unique case-insensitively among active World-owned types in the same World. |
 | `subtypes` | object[] | Stable subtype identities and names; each belongs to this type |
 | `propertyDefinitions` | object[] | Typed property keys, labels, required status, and allowed options, using ROS-004 validation rules |
 | `status` | enum | `active`, `archived` |
@@ -120,7 +121,8 @@ ROS-005 uses [ROS-004-cards.yaml](../contracts/openapi/ROS-004-cards.yaml), whic
 ### Contract and consistency rules
 
 - Create validates and persists the type and initial subtypes atomically. The creator receives the canonical resource and `ETag`.
-- Type names are unique case-insensitively among active types in a World. Subtype names are unique case-insensitively among active subtypes in the same type. Duplicate active names return `409`; archived names may be reused.
+- World type names are unique case-insensitively among active World-owned types in the same World. Subtype names are unique case-insensitively among active subtypes in the same type. Duplicate active names in the same scope return `409` for World writes. Archived names may be reused.
+- System definitions can be read through the World API. The API rejects system type updates and archival with `403 system_card_type_read_only`.
 - `PATCH` is merge-patch: omitted top-level fields are unchanged. If `subtypes` is included, it describes the complete desired active set. Existing IDs are retained and may be renamed or reactivated; a new entry omits `id`; an active subtype omitted from the set is archived. IDs owned by a different type are rejected.
 - A subtype rename or archive is a type-aggregate mutation and requires the current `If-Match`. A stale ETag returns `412` without applying any portion of the change. A missing precondition returns `428`.
 - The type's `version` increments once per successful mutation, including subtype changes. Type data, version, and audit entry commit atomically.
@@ -192,7 +194,7 @@ All errors use the shared `{ code, message, fieldErrors? }` envelope. Failed val
 
 ## Acceptance-criteria mapping
 
-- **World/workspace context:** definitions are loaded and mutated through the active `worldId`; types and subtypes cannot cross World boundaries.
+- **World/workspace context:** the active `worldId` controls which World definitions are available and mutable. System definitions are shared across Worlds and read through the same API.
 - **Create, view, update, removal:** World-scoped type operations create/read/update/archive types; type updates manage subtype creation, rename, reactivation, and archival.
 - **Persistent and consistent reuse:** stable IDs and canonical names are stored once; Cards and all consumers resolve the same definition, and archival preserves existing references.
 - **Membership, document permissions, role:** type management checks active account, World membership and management role; Card and document APIs continue to enforce their own document permissions.

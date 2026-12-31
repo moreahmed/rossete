@@ -6,6 +6,7 @@ const forwardedRequestHeaders = [
 	'content-type',
 	'idempotency-key',
 	'if-match',
+	'if-none-match',
 	'x-world-id',
 	'x-request-id'
 ];
@@ -19,6 +20,13 @@ const forwardedResponseHeaders = [
 	'x-rossete-can-delete-cards',
 	'x-rossete-can-manage-card-types',
 	'x-rossete-can-update-cards',
+	'x-rossete-can-create-documents',
+	'x-rossete-can-view-archived-documents',
+	'x-rossete-can-create-document-children',
+	'x-rossete-can-update-document',
+	'x-rossete-can-archive-document',
+	'x-rossete-can-restore-document',
+	'x-rossete-can-manage-media',
 	'x-rossete-can-update-preferences',
 	'www-authenticate'
 ];

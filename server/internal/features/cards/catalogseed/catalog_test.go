@@ -29,6 +29,12 @@ func TestDefinitionsMatchStarterCatalogCounts(t *testing.T) {
 			t.Fatalf("%s entries = %d, want %d", definition.Name, len(definition.Entries), want)
 		}
 		seen := map[string]bool{}
+		subtypes := map[string]bool{}
+		for _, cardType := range SystemTypes() {
+			for _, subtype := range cardType.Subtypes {
+				subtypes[subtype.ID] = true
+			}
+		}
 		for _, entry := range definition.Entries {
 			if strings.TrimSpace(entry) == "" {
 				t.Fatalf("%s contains a blank entry", definition.Name)
@@ -47,15 +53,11 @@ func TestDefinitionsMatchStarterCatalogCounts(t *testing.T) {
 	}
 }
 
-func TestBuildMaterializesDeterministicUniqueIDs(t *testing.T) {
-	worldID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	first := Build(worldID)
-	second := Build("  " + strings.ToUpper(worldID) + "  ")
-	if first.WorldID != worldID || second.WorldID != worldID {
-		t.Fatalf("world IDs = %q / %q", first.WorldID, second.WorldID)
-	}
-	if len(first.Types) != 8 {
-		t.Fatalf("types = %d, want 8", len(first.Types))
+func TestSystemTypesMaterializeStableUniqueIDs(t *testing.T) {
+	first := SystemTypes()
+	second := SystemTypes()
+	if len(first) != 8 {
+		t.Fatalf("types = %d, want 8", len(first))
 	}
 
 	seen := map[string]string{}
@@ -74,12 +76,12 @@ func TestBuildMaterializesDeterministicUniqueIDs(t *testing.T) {
 	}
 
 	totalSubtypes := 0
-	for index, cardType := range first.Types {
+	for index, cardType := range first {
 		add("type:"+cardType.Name, cardType.ID)
-		if cardType.ID != second.Types[index].ID {
+		if cardType.ID != second[index].ID {
 			t.Fatalf("type %s ID is not deterministic", cardType.Name)
 		}
-		if cardType.SystemKey == "" || cardType.SystemKey != second.Types[index].SystemKey {
+		if cardType.SystemKey == "" || cardType.SystemKey != second[index].SystemKey {
 			t.Fatalf("type %s system key = %q", cardType.Name, cardType.SystemKey)
 		}
 		for _, subtype := range cardType.Subtypes {
@@ -94,25 +96,9 @@ func TestBuildMaterializesDeterministicUniqueIDs(t *testing.T) {
 		t.Fatalf("total subtypes = %d, want 115", totalSubtypes)
 	}
 
-	other := Build("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
-	for index, cardType := range first.Types {
-		if cardType.ID == other.Types[index].ID {
-			t.Fatalf("type %s ID is shared across Worlds", cardType.Name)
-		}
-		if cardType.SystemKey != other.Types[index].SystemKey {
-			t.Fatalf("type %s system key is not stable across Worlds", cardType.Name)
-		}
-		if len(cardType.Subtypes) > 0 && cardType.Subtypes[0].ID == other.Types[index].Subtypes[0].ID {
-			t.Fatalf("type %s subtype ID is shared across Worlds", cardType.Name)
-		}
-	}
-
-	if AuditID(worldID, "card-type", "Character") !=
-		AuditID(strings.ToUpper(worldID), "card-type", "Character") {
-		t.Fatal("audit IDs are not deterministic")
-	}
-	if AuditID(worldID, "card-type", "Character") == AuditID(worldID, "card-type", "Item") {
-		t.Fatal("audit IDs collide across keys")
+	first[0].Subtypes[0].Name = "Changed"
+	if SystemTypes()[0].Subtypes[0].Name != "Investigator" {
+		t.Fatal("SystemTypes returned mutable catalog data")
 	}
 }
 
@@ -123,6 +109,12 @@ func TestSystemTemplatesAreGlobalStableAndKeyed(t *testing.T) {
 		t.Fatalf("system templates = %d, want 115", len(first))
 	}
 	seen := map[string]bool{}
+	subtypes := map[string]bool{}
+	for _, cardType := range SystemTypes() {
+		for _, subtype := range cardType.Subtypes {
+			subtypes[subtype.ID] = true
+		}
+	}
 	for index, template := range first {
 		if seen[template.ID] {
 			t.Fatalf("duplicate system template ID %q", template.ID)
@@ -138,10 +130,7 @@ func TestSystemTemplatesAreGlobalStableAndKeyed(t *testing.T) {
 		if !ok || resolvedTypeKey != template {
 			t.Fatalf("SystemTemplateByID(%q) = %+v, %v", template.ID, resolvedTypeKey, ok)
 		}
-		subtypeID, ok := ResolveSubtypeID(
-			"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", template.TypeKey, template.SubtypeKey,
-		)
-		if !ok || subtypeID == "" {
+		if !subtypes[SystemSubtypeID(template.TypeKey, template.SubtypeKey)] {
 			t.Fatalf("could not resolve subtype for %+v", template)
 		}
 	}

@@ -13,6 +13,8 @@ import (
 
 	"rossete/internal/features/accounts"
 	"rossete/internal/features/cards"
+	"rossete/internal/features/documents"
+	"rossete/internal/features/media"
 	"rossete/internal/features/worlds"
 	"rossete/internal/platform/config"
 	"rossete/internal/platform/httpapi"
@@ -39,6 +41,13 @@ func main() {
 	if len(cfg.TokenSecret) < 32 {
 		logger.Fatal("token signing secret missing or too short: ROSSETE_TOKEN_SECRET must be a stable secret of at least 32 characters")
 	}
+	if cfg.MediaDir == "" {
+		logger.Fatal("media storage configuration missing: set ROSSETE_MEDIA_DIR to a persistent directory for uploaded media")
+	}
+	mediaBlobStore, err := media.NewLocalBlobStore(cfg.MediaDir)
+	if err != nil {
+		logger.Fatalf("initialize media storage: %v", err)
+	}
 
 	db, err := sql.Open("postgres", cfg.DatabaseURL)
 	if err != nil {
@@ -56,6 +65,11 @@ func main() {
 	if err := migrations.Apply(dbCtx, db); err != nil {
 		dbCancel()
 		logger.Fatalf("apply PostgreSQL migrations: %v", err)
+	}
+	cardRepo := cards.NewPostgresRepository(db)
+	if err := cardRepo.PublishSystemCatalog(dbCtx); err != nil {
+		dbCancel()
+		logger.Fatalf("publish the system Card catalog: %v", err)
 	}
 	dbCancel()
 
@@ -87,8 +101,19 @@ func main() {
 	worldService := worlds.NewService(worldRepo, &worlds.LogEventPublisher{Logger: logger})
 	worldHandler := worlds.NewHandler(worldService, authManager, logger)
 
-	cardRepo := cards.NewPostgresRepository(db)
+	documentRepo := documents.NewPostgresRepository(db)
+	documentService := documents.NewService(documentRepo, worldRepo, nil, &documents.LogEventPublisher{Logger: logger})
+	documentHandler := documents.NewHandler(documentService, authManager, logger)
+
+	mediaRepo := media.NewPostgresRepository(db)
+	mediaService := media.NewService(mediaRepo, worldRepo, mediaBlobStore, cfg.MediaMaxUploadBytes)
+	mediaService.SetDocumentAccess(documentService)
+	mediaService.AddUsageProvider(media.NewCardsUsageProvider(cardRepo, documentService))
+	mediaHandler := media.NewHandler(mediaService, authManager, logger)
+
 	cardService := cards.NewService(cardRepo, worldRepo, &cards.LogEventPublisher{Logger: logger})
+	cardService.SetDocumentAccess(documentService)
+	cardService.SetMediaResolver(mediaService)
 	cardHandler := cards.NewHandler(cardService, authManager, logger)
 
 	mux := http.NewServeMux()
@@ -97,6 +122,8 @@ func main() {
 	})
 	handler.Register(mux)
 	worldHandler.Register(mux)
+	documentHandler.Register(mux)
+	mediaHandler.Register(mux)
 	cardHandler.Register(mux)
 
 	root := httpapi.Correlation(
@@ -109,9 +136,10 @@ func main() {
 		Addr:              cfg.Addr,
 		Handler:           root,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		// Media uploads can be up to 20 MiB; allow enough time to stream them.
+		ReadTimeout:  2 * time.Minute,
+		WriteTimeout: 2 * time.Minute,
+		IdleTimeout:  60 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

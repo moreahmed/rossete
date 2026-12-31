@@ -16,6 +16,8 @@ ROSSETE_SUPERADMIN_USERNAME= file-admin@example.com
 ROSSETE_SUPERADMIN_PASSWORD=file-password
 ROSSETE_TOKEN_SECRET=file-secret
 ROSSETE_DATABASE_URL=postgres://rossete:secret@localhost/rossete?sslmode=disable
+ROSSETE_MEDIA_DIR= ./var/media
+ROSSETE_MEDIA_MAX_UPLOAD_BYTES=1048576
 `
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envFile), 0o600); err != nil {
 		t.Fatal(err)
@@ -59,6 +61,12 @@ ROSSETE_DATABASE_URL=postgres://rossete:secret@localhost/rossete?sslmode=disable
 	if cfg.DatabaseURL != "postgres://rossete:secret@localhost/rossete?sslmode=disable" {
 		t.Errorf("DatabaseURL was not loaded from .env")
 	}
+	if cfg.MediaDir != "./var/media" {
+		t.Errorf("MediaDir = %q, want trimmed value from .env", cfg.MediaDir)
+	}
+	if cfg.MediaMaxUploadBytes != 1048576 {
+		t.Errorf("MediaMaxUploadBytes = %d, want 1048576", cfg.MediaMaxUploadBytes)
+	}
 }
 
 func TestLoadAllowsMissingDotEnv(t *testing.T) {
@@ -83,6 +91,37 @@ func TestLoadAllowsMissingDotEnv(t *testing.T) {
 	if cfg.Addr != defaultAddr {
 		t.Errorf("Addr = %q, want default %q", cfg.Addr, defaultAddr)
 	}
+	if cfg.MediaMaxUploadBytes != DefaultMediaMaxUploadBytes {
+		t.Errorf("MediaMaxUploadBytes = %d, want default %d", cfg.MediaMaxUploadBytes, DefaultMediaMaxUploadBytes)
+	}
+	if cfg.MediaDir != "" {
+		t.Errorf("MediaDir = %q, want empty when unset", cfg.MediaDir)
+	}
+}
+
+func TestLoadRejectsInvalidMediaMaxUploadBytes(t *testing.T) {
+	isolateConfigEnvironment(t)
+	dir := t.TempDir()
+	oldDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(oldDir); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	})
+	for _, value := range []string{"0", "-5", "abc"} {
+		if err := os.Setenv(EnvMediaMaxUploadBytes, value); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil {
+			t.Fatalf("Load() with %s=%q error = nil, want error", EnvMediaMaxUploadBytes, value)
+		}
+	}
 }
 
 func isolateConfigEnvironment(t *testing.T) {
@@ -94,6 +133,8 @@ func isolateConfigEnvironment(t *testing.T) {
 		EnvSuperAdminPassword,
 		EnvTokenSecret,
 		EnvDatabaseURL,
+		EnvMediaDir,
+		EnvMediaMaxUploadBytes,
 	}
 	values := make(map[string]string, len(keys))
 	present := make(map[string]bool, len(keys))

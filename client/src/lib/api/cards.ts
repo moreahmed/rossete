@@ -1,3 +1,5 @@
+import { invalidateCardReads } from '#lib/cards/read-cache.ts';
+
 export type CardStatus = 'active' | 'deleted';
 export type CardTypeStatus = 'active' | 'archived';
 export type CardSubtypeStatus = 'active' | 'archived';
@@ -36,7 +38,8 @@ export interface CardSubtypeInput {
 
 export interface CardType {
 	id: string;
-	worldId: string;
+	worldId: string | null;
+	scope: 'system' | 'world';
 	systemKey: string | null;
 	name: string;
 	subtypes: CardSubtype[];
@@ -297,6 +300,20 @@ export class CardApiError extends Error {
 
 const BASE_PATH = '/api/v1/worlds';
 
+function readFieldErrors(value: unknown): FieldError[] {
+	if (!Array.isArray(value)) return [];
+	return value.map((entry: unknown) => {
+		const item = entry && typeof entry === 'object' ? (entry as Partial<FieldError>) : {};
+		return {
+			field: typeof item.field === 'string' && item.field.trim() ? item.field : 'request',
+			message:
+				typeof item.message === 'string' && item.message.trim()
+					? item.message
+					: 'The service returned an incomplete validation error.'
+		};
+	});
+}
+
 function statusMessage(status: number): string | null {
 	switch (status) {
 		case 400:
@@ -368,6 +385,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 		);
 	}
 
+	const worldId = path.match(/^\/api\/v1\/worlds\/([^/?]+)/)?.[1];
+	if (
+		worldId &&
+		(response.status === 401 ||
+			response.status === 403 ||
+			(response.ok && init.method && init.method !== 'GET' && !path.endsWith('/apply')))
+	) {
+		invalidateCardReads(decodeURIComponent(worldId));
+	}
+
 	const etag = response.headers.get('etag');
 
 	if (response.status === 204) {
@@ -392,7 +419,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 			errorPayload.message ??
 				statusMessage(response.status) ??
 				'The Card request could not be completed.',
-			Array.isArray(errorPayload.fieldErrors) ? errorPayload.fieldErrors : [],
+			readFieldErrors(errorPayload.fieldErrors),
 			typeof errorPayload.retryAfterSeconds === 'number' ? errorPayload.retryAfterSeconds : null,
 			etag
 		);

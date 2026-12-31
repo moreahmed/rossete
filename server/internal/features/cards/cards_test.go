@@ -738,7 +738,7 @@ func TestHTTPCardValidationStrictAndReferences(t *testing.T) {
 
 	// Seed a Card and a Card type in another World for cross-World reference checks.
 	otherType := CardType{
-		ID: "30000000-0000-4000-8000-000000000001", WorldID: cardOtherWorldID, Name: "Foreign",
+		ID: "30000000-0000-4000-8000-000000000001", WorldID: testStringPtr(cardOtherWorldID), Name: "Foreign",
 		Subtypes: []CardSubtype{}, PropertyDefinitions: []CardPropertyDefinition{},
 		Status: CardTypeStatusActive, Version: 1,
 	}
@@ -751,13 +751,13 @@ func TestHTTPCardValidationStrictAndReferences(t *testing.T) {
 	}
 	f.repo.SeedCard(otherCard)
 	archivedType := CardType{
-		ID: "30000000-0000-4000-8000-000000000003", WorldID: cardWorldID, Name: "Archived",
+		ID: "30000000-0000-4000-8000-000000000003", WorldID: testStringPtr(cardWorldID), Name: "Archived",
 		Subtypes: []CardSubtype{}, PropertyDefinitions: []CardPropertyDefinition{},
 		Status: CardTypeStatusArchived, Version: 1,
 	}
 	f.repo.SeedCardType(archivedType)
 	otherSubtypeType := CardType{
-		ID: "30000000-0000-4000-8000-000000000004", WorldID: cardWorldID, Name: "Other Subtypes",
+		ID: "30000000-0000-4000-8000-000000000004", WorldID: testStringPtr(cardWorldID), Name: "Other Subtypes",
 		Subtypes:            []CardSubtype{{ID: "30000000-0000-4000-8000-000000000005", Name: "Foreign Sub"}},
 		PropertyDefinitions: []CardPropertyDefinition{}, Status: CardTypeStatusActive, Version: 1,
 	}
@@ -967,7 +967,7 @@ type stubDocumentAccess struct {
 	failed bool
 }
 
-func (s *stubDocumentAccess) CanReadDocument(_ context.Context, _, _, documentID string) (bool, error) {
+func (s *stubDocumentAccess) CanReadDocument(_ context.Context, _ accounts.Principal, _, documentID string) (bool, error) {
 	if s.failed {
 		return false, errors.New("document store unavailable")
 	}
@@ -978,7 +978,7 @@ func (s *stubDocumentAccess) CanReadDocument(_ context.Context, _, _, documentID
 	return allowed, nil
 }
 
-func (s *stubDocumentAccess) CanWriteDocument(_ context.Context, _, _, documentID string) (bool, error) {
+func (s *stubDocumentAccess) CanWriteDocument(_ context.Context, _ accounts.Principal, _, documentID string) (bool, error) {
 	if s.failed {
 		return false, errors.New("document store unavailable")
 	}

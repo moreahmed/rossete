@@ -31,8 +31,9 @@
 		normalizeCover,
 		type CardReferenceInfo
 	} from '#lib/cards/form.ts';
+	import { readCardResource } from '#lib/cards/read-cache.ts';
 	import { propertyKindLabel } from '#lib/cards/types.ts';
-	import { formatCardTimestamp } from '#lib/cards/util.ts';
+	import { cardTypeLabel, formatCardTimestamp } from '#lib/cards/util.ts';
 	import BlockList from '#lib/components/cards/BlockList.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 
@@ -47,6 +48,7 @@
 	let cardTypes = $state<CardType[]>([]);
 	let references = $state<Record<string, CardReferenceInfo>>({});
 	let loading = $state(true);
+	let cached = $state(false);
 	let loadingReferences = $state(false);
 	let errorState = $state<PageErrorState | null>(null);
 	let pageNotice = $state<string | null>(null);
@@ -76,18 +78,30 @@
 			: null
 	);
 	let subtypeName = $derived(subtype?.name ?? null);
-	let typeArchived = $derived(type?.status === 'archived');
 	let subtypeArchived = $derived(subtype?.status === 'archived');
 	let cover = $derived(card ? normalizeCover(card.coverImage) : null);
 	let baseEtag = $derived(card ? etagForCard(card, etag) : '');
 	let canUpdate = $derived(
-		Boolean(card && card.status === 'active' && !updateDenied && (capabilities.canUpdate ?? true))
+		Boolean(
+			!cached &&
+			card &&
+			card.status === 'active' &&
+			!updateDenied &&
+			(capabilities.canUpdate ?? true)
+		)
 	);
 	let canDelete = $derived(
-		Boolean(card && card.status === 'active' && !deleteDenied && (capabilities.canDelete ?? true))
+		Boolean(
+			!cached &&
+			card &&
+			card.status === 'active' &&
+			!deleteDenied &&
+			(capabilities.canDelete ?? true)
+		)
 	);
 	let canManageTypes = $derived(
 		Boolean(
+			!cached &&
 			world &&
 			(capabilities.canManageTypes ??
 				(data.session.isSuperAdmin || data.session.account?.id === world.ownerAccountId))
@@ -185,6 +199,7 @@
 	async function loadPage(id: string, targetCardId: string) {
 		const seq = ++requestSeq;
 		loading = true;
+		cached = false;
 		errorState = null;
 		const notice = page.url.searchParams.get('notice');
 		pageNotice =
@@ -207,18 +222,22 @@
 		etag = null;
 		cardTypes = [];
 		try {
-			const [cardResult, typesResult, worldResult] = await Promise.all([
-				getCard(id, targetCardId),
-				listCardTypes(id),
-				fetchWorld(id).catch(() => null)
+			const account = data.session.account?.id;
+			const [cardRead, typeRead, worldRead] = await Promise.all([
+				readCardResource(account, id, ['card', targetCardId], () => getCard(id, targetCardId)),
+				readCardResource(account, id, ['types'], () => listCardTypes(id)),
+				readCardResource(account, id, ['world'], () => fetchWorld(id)).catch(() => null)
 			]);
+			const cardResult = cardRead.value;
+			const typesResult = typeRead.value;
 			if (seq !== requestSeq) return;
 			card = cardResult.card;
 			etag = cardResult.etag;
 			capabilities = mergeCapabilities(capabilities, cardResult.capabilities);
 			cardTypes = typesResult.items;
 			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
-			world = worldResult ? worldResult.world : null;
+			cached = cardRead.cached || typeRead.cached;
+			world = worldRead?.value.world ?? null;
 			await ensureCardTypeDefinition(id, card, seq);
 			if (seq !== requestSeq) return;
 			if (card.status === 'deleted') {
@@ -319,7 +338,18 @@
 	<title>{card ? `${card.name} · Cards` : 'Card'} · {world?.name ?? 'World'} · Rossete</title>
 </svelte:head>
 
+<svelte:window
+	ononline={() => {
+		if (cached) void loadPage(worldId, cardId);
+	}}
+/>
+
 <div class="space-y-6">
+	{#if cached}
+		<p role="status" class="text-sm text-warning">
+			Connection unavailable. Showing the previously loaded Card.
+		</p>
+	{/if}
 	<nav aria-label="Breadcrumb" class="text-xs text-muted-foreground">
 		<a href={resolve('/worlds')} class="hover:text-foreground">Worlds</a>
 		<span aria-hidden="true"> / </span>
@@ -427,7 +457,7 @@
 						<span
 							class="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted-foreground"
 						>
-							{type?.name ?? 'Card type unavailable'}{typeArchived ? ' (archived)' : ''}
+							{type ? cardTypeLabel(type) : 'Card type unavailable'}
 						</span>
 						{#if subtypeName}
 							<span
@@ -520,9 +550,7 @@
 							<dt class="text-xs text-muted-foreground">Card type</dt>
 							<dd class="mt-1 text-foreground">
 								{#if card.typeId}
-									{type?.name ?? 'Linked Card type is unavailable'}{typeArchived
-										? ' (archived)'
-										: ''}
+									{type ? cardTypeLabel(type) : 'Linked Card type is unavailable'}
 								{:else}
 									Untyped
 								{/if}
@@ -540,8 +568,20 @@
 						</div>
 						<div>
 							<dt class="text-xs text-muted-foreground">Parent document</dt>
-							<dd class="mt-1 font-mono text-xs break-all text-foreground">
-								{card.parentDocumentId ?? '—'}
+							<dd class="mt-1 text-foreground">
+								{#if card.parentDocumentId}
+									<a
+										class="text-primary hover:underline"
+										href={resolve('/worlds/[worldId]/documents/[[documentId]]', {
+											worldId,
+											documentId: card.parentDocumentId
+										})}
+									>
+										Open parent document
+									</a>
+								{:else}
+									—
+								{/if}
 							</dd>
 						</div>
 						<div>

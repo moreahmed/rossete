@@ -12,6 +12,7 @@ ROSSETE_DATABASE_URL='postgres://rossete:replace-me@localhost:5432/rossete?sslmo
 ROSSETE_TOKEN_SECRET='replace-with-a-stable-random-secret-at-least-32-characters' \
 ROSSETE_SUPERADMIN_USERNAME=root@example.com \
 ROSSETE_SUPERADMIN_PASSWORD='choose-a-long-password' \
+ROSSETE_MEDIA_DIR=./var/media \
 go run ./cmd/server
 ```
 
@@ -27,10 +28,12 @@ Variables already set in the process environment take precedence over values in 
 | `ROSSETE_SUPERADMIN_PASSWORD` | first start | Initial password for the bootstrapped `super_admin` account (12–128 characters) |
 | `ROSSETE_TOKEN_SECRET` | yes | Stable HMAC secret (at least 32 bytes) for signing access tokens across server restarts |
 | `ROSSETE_DATABASE_URL` | yes | PostgreSQL connection URL for persistent accounts, credentials, audit events, and refresh sessions |
+| `ROSSETE_MEDIA_DIR` | yes | Persistent directory for uploaded media originals and thumbnails (back it up with PostgreSQL) |
+| `ROSSETE_MEDIA_MAX_UPLOAD_BYTES` | no (default `20971520`) | Maximum accepted upload size in bytes (20 MiB default) |
 | `ROSSETE_CORS_ORIGINS` | no (default `http://localhost:5173,http://localhost:4173`) | Comma-separated allowed browser origins |
 
-The server requires PostgreSQL and fails at startup if the database URL or stable token
-signing secret is missing. It applies the embedded migrations on startup and records completed
+The server requires PostgreSQL and fails at startup if the database URL, stable token
+signing secret, or media storage directory is missing. It applies the embedded migrations on startup and records completed
 migrations in `schema_migrations`. If an `accounts` table exists without migration history, startup
 stops rather than replaying the initial schema over it; back up and reconcile that database before
 starting this version. Keep the database URL and signing secret in the untracked local `.env` or the
@@ -95,6 +98,15 @@ restored by reactivation.
 | `GET` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Retrieve a Card type, including archived types (`ETag`) |
 | `PATCH` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Update a Card type with `If-Match`, rejecting invalidating changes (`409`, `ETag`) |
 | `DELETE` | `/api/v1/worlds/{worldId}/card-types/{typeId}` | Archive an unused Card type with `If-Match` (`204`) |
+| `GET` | `/api/v1/worlds/{worldId}/media` | List/search visible active media with tag, usage, status, and cursor filters |
+| `POST` | `/api/v1/worlds/{worldId}/media` | Upload one JPEG, PNG, WebP, or GIF image (`Idempotency-Key`, `201`, `ETag`, `Location`) |
+| `GET` | `/api/v1/worlds/{worldId}/media-tags` | List tags and active-asset counts for the World |
+| `GET` | `/api/v1/worlds/{worldId}/media/{mediaId}` | Retrieve media metadata (`ETag`); removed assets require manage permission |
+| `PATCH` | `/api/v1/worlds/{worldId}/media/{mediaId}` | Rename or retag an active asset with `If-Match` (`ETag`) |
+| `DELETE` | `/api/v1/worlds/{worldId}/media/{mediaId}` | Soft-remove an asset with `If-Match`; used assets need `confirmInUse=true` (`204`) |
+| `POST` | `/api/v1/worlds/{worldId}/media/{mediaId}/restore` | Restore a removed asset with `If-Match` (`ETag`) |
+| `GET` | `/api/v1/worlds/{worldId}/media/{mediaId}/content` | Download `original` or `thumbnail` bytes with byte ETag and `If-None-Match` (`304`) |
+| `GET` | `/api/v1/worlds/{worldId}/media/{mediaId}/usages` | List Card/template usages visible to the caller with cursor pagination |
 
 `/api/v1/auth/me` and `/api/v1/auth/logout` require any authenticated active account. All
 `/api/v1/admin/accounts` routes require either the `platform_admin` or `super_admin` platform role.
@@ -125,8 +137,9 @@ curl -s -X POST -H 'Authorization: Bearer <accessToken>' \
 
 The API contracts are `../docs/contracts/openapi/ROS-001-user-accounts.yaml`,
 `../docs/contracts/openapi/ROS-002-worlds.yaml`,
-`../docs/contracts/openapi/ROS-003-world-preferences.yaml`, and
-`../docs/contracts/openapi/ROS-004-cards.yaml`.
+`../docs/contracts/openapi/ROS-003-world-preferences.yaml`,
+`../docs/contracts/openapi/ROS-004-cards.yaml`, and
+`../docs/contracts/openapi/ROS-025-media.yaml`.
 World routes require an authenticated active account and enforce World membership and role
 independently from platform roles (`super_admin` has explicit global administrative scope).
 World mutations accept `If-Match` version ETags and commit audit entries atomically; soft deletion
@@ -142,10 +155,27 @@ stale ETag), and Card creation accepts an optional UUID `Idempotency-Key` scoped
 caller. Successful Card and Card-type responses expose the `X-Rossete-Can-Create-Cards`,
 `X-Rossete-Can-Update-Cards`, `X-Rossete-Can-Delete-Cards`, and
 `X-Rossete-Can-Manage-Card-Types` capability headers; CORS allows `Idempotency-Key` and exposes
-the capability headers, `ETag`, and `Location`. Documentation and media integration hooks are
-injectable on the Card service; the default block registry validates registered block types and
-the minimal typed shapes, and the default document/media hooks permit valid UUID references until
-integrated with the document/media subsystems.
+the capability headers, `ETag`, and `Location`.
+Media routes are World-scoped. Active members can list, view, download, list tags, and list
+usages; Owners, Admins, Editors, and `super_admin` can upload, edit, remove, and restore. Removed
+assets are visible and downloadable only to managers. Non-members, deleted Worlds, and
+cross-World media IDs return `404`; members without manage permission receive `403`.
+`platform_admin` does not bypass World membership. Uploads detect JPEG, PNG, WebP, and GIF from
+bytes (rejecting SVG and spoofed content types), enforce the configured byte limit and 40
+megapixel ceiling before full decode, apply EXIF orientation, preserve immutable originals, and
+store a thumbnail at upload (longest edge 512 px without upscaling; PNG for transparent images,
+JPEG otherwise; first frame for GIF). Upload replays with the same `Idempotency-Key` and bytes
+return the original asset, while different bytes return `409 idempotency_key_reused`.
+Media metadata and mutations require `If-Match` (`428` when missing, `412` when stale), soft
+removal keeps bytes and references for restore, and deleting a used asset requires
+`confirmInUse=true` after the visible/hidden usage check (`409 media_in_use`). Usages are derived
+from active Cards and active Card templates (deleted Cards excluded, `mediaId` matched at any
+depth case-insensitively) and filtered by document read access. Content responses carry
+`X-Content-Type-Options: nosniff`, `Cache-Control: private, no-cache`, and a byte ETag; successful
+media responses carry `X-Rossete-Can-Manage-Media`. Card and Card-template media references are
+validated through the media resolver; unchanged existing `mediaId` values remain saveable even
+after the asset is removed, while newly introduced removed, cross-World, or unknown IDs are
+rejected.
 Error responses use `{ "code", "message", "fieldErrors"?, "retryAfterSeconds"? }`.
 `X-Request-ID` is echoed and stored in audit entries.
 
@@ -161,6 +191,7 @@ cmd/server/                         process wiring, bootstrap, and graceful shut
 internal/features/accounts/         handlers, service, repository, auth, bootstrap, passwords, sessions, validation, tests
 internal/features/worlds/           World handlers, service, repository, access checker, validation, tests
 internal/features/cards/            Card/Card-type handlers, service, repositories, validation, block registry hooks, tests
+internal/features/media/            Media handlers, service, memory/PostgreSQL repositories, BlobStore, image processing, usage providers, tests
 internal/platform/config/            environment variable names and runtime configuration loader
 internal/platform/httpapi/          correlation ID, CORS, panic recovery
 internal/platform/httpx/            JSON/error HTTP helpers
@@ -171,6 +202,11 @@ migrations/0004_create_worlds.sql   World metadata, membership FK, and world aud
 migrations/0005_world_preferences.sql World preference JSONB, validation constraints, and preference audit actions
 migrations/0006_create_cards.sql    Card, Card-type, create-idempotency, and Card audit schema
 migrations/0007_card_type_active_name_uniqueness.sql active-only Card type name uniqueness
+migrations/0008_create_card_templates.sql Card templates and audit actions
+migrations/0009_untyped_cards_and_system_templates.sql untyped Cards and system template provenance
+migrations/0010_global_system_card_types.sql global system Card types
+migrations/0011_create_document_nodes.sql  document tree nodes, Card parent-document relations, and document audit actions
+migrations/0012_create_media_assets.sql media assets, upload idempotency, indexes, and media audit actions
 ```
 
 The server uses PostgreSQL-backed account, credential, audit, and refresh-session stores. Account

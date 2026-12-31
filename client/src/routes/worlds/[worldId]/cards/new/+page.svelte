@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
+	import type { PageProps } from './$types';
 	import {
 		CardApiError,
 		applyCardTemplate,
@@ -14,6 +15,7 @@
 		listCardTypes,
 		listSystemCardTemplates,
 		type CardTemplate,
+		type CreateCardRequest,
 		type CardType,
 		type SystemCardTemplate
 	} from '#lib/api/cards.ts';
@@ -48,10 +50,13 @@
 		validateCardForm,
 		type CardFormValues
 	} from '#lib/cards/form.ts';
+	import { readCardResource } from '#lib/cards/read-cache.ts';
 	import { formatCardTimestamp } from '#lib/cards/util.ts';
 	import CardFormFields from '#lib/components/cards/CardFormFields.svelte';
 	import CardTemplateChooser from '#lib/components/cards/CardTemplateChooser.svelte';
 
+	let { data }: PageProps = $props();
+	let accountId = $derived(data.session.account?.id);
 	let worldId = $derived(page.params.worldId ?? '');
 	let world = $state<World | null>(null);
 	let cardTypes = $state<CardType[]>([]);
@@ -63,6 +68,8 @@
 	let templates = $state<CardTemplate[]>([]);
 	let templatesLoading = $state(false);
 	let templateLoadError = $state<string | null>(null);
+	let cachedTemplates = $state(false);
+	let cachedSystemTemplates = $state(false);
 	let systemTemplates = $state<SystemCardTemplate[]>([]);
 	let systemTemplatesLoading = $state(false);
 	let systemTemplateLoadError = $state<string | null>(null);
@@ -83,6 +90,9 @@
 	let conflictMessage = $state<string | null>(null);
 	let saving = $state(false);
 	let canCreate = $state<boolean | null>(null);
+	let canManageTemplates = $state(false);
+	let replayOnReconnect: CreateCardRequest | null = null;
+	let busy = $derived(saving || Boolean(applyingTemplateId || duplicatingSystemTemplateId));
 	let permissionDenied = $state(false);
 
 	let draftReady = $state(false);
@@ -108,7 +118,7 @@
 			data: formSnapshot(),
 			pending,
 			idempotencyKey,
-			templateId: selectedTemplateId || appliedTemplateId || null
+			templateId: appliedTemplateId || null
 		});
 	}
 
@@ -128,7 +138,7 @@
 			data,
 			pending: draftPending,
 			idempotencyKey,
-			templateId: selectedTemplateId || appliedTemplateId || null
+			templateId: appliedTemplateId || null
 		});
 	}
 
@@ -162,9 +172,12 @@
 		templatesLoading = true;
 		templateLoadError = null;
 		try {
-			const result = await listCardTemplates(id);
+			const { value, cached } = await readCardResource(accountId, id, ['templates'], () =>
+				listCardTemplates(id)
+			);
 			if (seq !== requestSeq) return;
-			templates = result.items;
+			cachedTemplates = cached;
+			templates = value.items;
 			templateLoadError = null;
 			resolveAppliedTemplateName();
 		} catch (error) {
@@ -181,9 +194,15 @@
 		systemTemplatesLoading = true;
 		systemTemplateLoadError = null;
 		try {
-			const result = await listSystemCardTemplates();
+			const { value, cached } = await readCardResource(
+				accountId,
+				id,
+				['system-templates'],
+				listSystemCardTemplates
+			);
 			if (seq !== requestSeq) return;
-			systemTemplates = result.items;
+			cachedSystemTemplates = cached;
+			systemTemplates = value.items;
 			systemTemplateLoadError = null;
 			resolveAppliedTemplateName();
 		} catch (error) {
@@ -196,7 +215,9 @@
 	}
 
 	async function applyTemplate(selection: CardTemplateSelection) {
-		if (!worldId || applyingTemplateId) return;
+		if (!worldId || applyingTemplateId || saving) return;
+		const seq = requestSeq;
+		const id = worldId;
 		const selectionKey = cardTemplateSelectionKey(selection);
 		const template = selection.template;
 		const sourceLabel = selection.source === 'system' ? 'System' : 'World';
@@ -209,12 +230,33 @@
 		try {
 			const result =
 				selection.source === 'system'
-					? await applySystemCardTemplate(template.id, { worldId })
-					: await applyCardTemplate(worldId, template.id);
+					? await applySystemCardTemplate(template.id, { worldId: id })
+					: await applyCardTemplate(id, template.id);
+			if (seq !== requestSeq) return;
 			const apply = result.apply;
-			const targetType = apply.typeId
-				? (cardTypes.find((type) => type.id === apply.typeId) ?? null)
-				: null;
+			let targetType = cardTypes.find((type) => type.id === apply.typeId);
+			if (
+				apply.typeId &&
+				(!targetType ||
+					(apply.subtypeId &&
+						!targetType.subtypes.some((subtype) => subtype.id === apply.subtypeId)))
+			) {
+				const refreshed = await listCardTypes(id);
+				if (seq !== requestSeq) return;
+				cardTypes = refreshed.items;
+				targetType = cardTypes.find((type) => type.id === apply.typeId);
+				if (
+					!targetType ||
+					(apply.subtypeId &&
+						!targetType.subtypes.some((subtype) => subtype.id === apply.subtypeId))
+				) {
+					throw new CardApiError(
+						409,
+						'system_template_unresolved',
+						'The template’s Card type or subtype is unavailable.'
+					);
+				}
+			}
 			const nextProperties: Record<string, string> = {};
 			if (apply.typeId) {
 				for (const definition of targetType?.propertyDefinitions ?? []) {
@@ -238,12 +280,16 @@
 			applyNotice = `Template "${template.name}" applied to this Card draft. ${sourceLabel} template. Review and edit the values before creating the Card.`;
 			await persistDraft(draftPending);
 		} catch (error) {
+			if (seq !== requestSeq) return;
 			selectedTemplateId = appliedTemplateId;
 			applyError = `Template could not be applied. ${cardErrorText(error)} Your Card draft is unchanged.`;
+			if (error instanceof CardApiError && error.code === 'system_template_unresolved') {
+				applyError += ' Choose another template or continue with the current draft.';
+			}
 			applyErrorRetryable =
 				isCardOfflineError(error) || (error instanceof CardApiError && error.status >= 500);
 		} finally {
-			applyingTemplateId = null;
+			if (seq === requestSeq) applyingTemplateId = null;
 		}
 	}
 
@@ -266,25 +312,32 @@
 	}
 
 	async function duplicateSystemTemplate(template: SystemCardTemplate) {
-		if (!worldId || duplicatingSystemTemplateId) return;
+		if (!worldId || busy || !canManageTemplates) return;
+		const id = worldId;
+		const seq = requestSeq;
 		duplicatingSystemTemplateId = template.id;
 		duplicateError = null;
 		try {
 			const result = await createCardTemplate(
-				worldId,
+				id,
 				buildDuplicateSystemCardTemplateRequest(template, template.name)
 			);
-			const created = result.template;
-			templates = [...templates, created];
-			applyNotice = `System template "${template.name}" was duplicated to this World as the World custom template "${created.name}".`;
-			await applyTemplate({ source: 'world', template: created });
-			if (!applyError) {
-				applyNotice = `System template "${template.name}" was duplicated to this World as the World custom template "${created.name}" and applied to this Card draft. Review and edit the values before creating the Card.`;
-			}
+			if (seq !== requestSeq) return;
+			await persistDraft();
+			if (seq !== requestSeq) return;
+			await goto(
+				resolve(
+					`/worlds/[worldId]/cards/types?editTemplate=${encodeURIComponent(result.template.id)}`,
+					{
+						worldId: id
+					}
+				)
+			);
 		} catch (error) {
+			if (seq !== requestSeq) return;
 			duplicateError = `System template "${template.name}" could not be duplicated to this World. ${cardErrorText(error)} Your Card draft is unchanged.`;
 		} finally {
-			duplicatingSystemTemplateId = null;
+			if (seq === requestSeq) duplicatingSystemTemplateId = null;
 		}
 	}
 
@@ -313,6 +366,7 @@
 	async function loadPage(id: string) {
 		const seq = ++requestSeq;
 		loading = true;
+		saving = false;
 		loadError = null;
 		draftReady = false;
 		draftRestored = false;
@@ -320,6 +374,10 @@
 		draftUpdatedAt = null;
 		permissionDenied = false;
 		canCreate = null;
+		canManageTemplates = false;
+		cachedTemplates = false;
+		cachedSystemTemplates = false;
+		replayOnReconnect = null;
 		world = null;
 		cardTypes = [];
 		templates = [];
@@ -342,6 +400,9 @@
 			world = worldResult.world;
 			cardTypes = typesResult.items;
 			canCreate = typesResult.capabilities.canCreate;
+			canManageTemplates =
+				typesResult.capabilities.canManageTypes ??
+				(data.session.isSuperAdmin || accountId === world.ownerAccountId);
 
 			const saved = await readCardDraft<CardFormValues>(cardCreateDraftKey(id));
 			if (seq !== requestSeq) return;
@@ -389,7 +450,8 @@
 	});
 
 	async function discardDraft() {
-		if (saving) return;
+		if (busy) return;
+		replayOnReconnect = null;
 		draftReady = false;
 		form = emptyCardForm();
 		errors = {};
@@ -419,9 +481,12 @@
 		}
 	}
 
-	async function submitCreate(event: SubmitEvent) {
-		event.preventDefault();
-		if (saving || permissionDenied || canCreate === false || !worldId) return;
+	async function submitCreate(event?: SubmitEvent) {
+		event?.preventDefault();
+		if (busy || permissionDenied || canCreate === false || !worldId) return;
+		const id = worldId;
+		const seq = requestSeq;
+		replayOnReconnect = null;
 
 		generalError = null;
 		conflictMessage = null;
@@ -435,16 +500,15 @@
 			await persistDraft(draftPending);
 			return;
 		}
-		await persistDraft(draftPending);
+		const payload = buildCreateCardInput(form, activeType);
+		const key = idempotencyKey;
 		saving = true;
 		try {
-			const result = await createCard(
-				worldId,
-				buildCreateCardInput(form, activeType),
-				idempotencyKey
-			);
-			draftReady = false;
-			await removeCardDraft(cardCreateDraftKey(worldId));
+			await persistDraft(true);
+			const result = await createCard(id, payload, key);
+			if (seq === requestSeq) draftReady = false;
+			await removeCardDraft(cardCreateDraftKey(id));
+			if (seq !== requestSeq) return;
 			await goto(
 				resolve('/worlds/[worldId]/cards/[cardId]?notice=created', {
 					worldId,
@@ -452,10 +516,13 @@
 				})
 			);
 		} catch (error) {
+			if (seq !== requestSeq) return;
 			if (error instanceof CardApiError) {
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
-					activeType?.propertyDefinitions ?? []
+					activeType?.propertyDefinitions ?? [],
+					form,
+					'create'
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {
@@ -463,6 +530,7 @@
 					if (unmapped.length > 0) generalError = unmapped.join(' ');
 				} else if (isCardOfflineError(error)) {
 					draftPending = true;
+					if (error.status === 0 && !navigator.onLine) replayOnReconnect = payload;
 					generalError = `${operationErrorMessage(error, unmapped)} Your draft is pending and has not been saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.`;
 				} else if (
 					Object.keys(mapped).length === 0 ||
@@ -481,10 +549,25 @@
 				await persistDraft(draftPending);
 			}
 		} finally {
-			saving = false;
+			if (seq === requestSeq) saving = false;
+		}
+	}
+
+	function reconnect() {
+		if (cachedTemplates) retryLoadTemplates();
+		if (cachedSystemTemplates) retryLoadSystemTemplates();
+		const payload = replayOnReconnect;
+		replayOnReconnect = null;
+		if (
+			payload &&
+			JSON.stringify(payload) === JSON.stringify(buildCreateCardInput(form, selectedType))
+		) {
+			void submitCreate();
 		}
 	}
 </script>
+
+<svelte:window ononline={reconnect} />
 
 <svelte:head>
 	<title>Create Card · {world?.name ?? 'World'} · Rossete</title>
@@ -592,7 +675,7 @@
 					<button
 						type="button"
 						class="rounded-md border border-info/40 px-2.5 py-1 text-xs font-medium hover:bg-info/10 disabled:opacity-60"
-						disabled={saving}
+						disabled={busy}
 						onclick={() => void discardDraft()}
 					>
 						Discard draft
@@ -675,6 +758,12 @@
 				</div>
 			{/if}
 
+			{#if cachedTemplates || cachedSystemTemplates}
+				<p role="status" class="text-sm text-warning">
+					Connection unavailable. Showing previously loaded templates.
+				</p>
+			{/if}
+
 			<CardTemplateChooser
 				{cardTypes}
 				{templates}
@@ -695,25 +784,27 @@
 				onRetrySystemLoad={retryLoadSystemTemplates}
 				onRetryApply={retryApplyTemplate}
 				onSelect={handleTemplateSelect}
-				onDuplicateSystemTemplate={handleDuplicateSystemTemplate}
+				onDuplicateSystemTemplate={canManageTemplates ? handleDuplicateSystemTemplate : undefined}
 			/>
 
-			<CardFormFields
-				bind:values={form}
-				bind:errors
-				{cardTypes}
-				mode="create"
-				disabled={saving || permissionDenied}
-				{worldId}
-				onTypeChange={clearTemplateSelectionState}
-			/>
+			<fieldset class="contents" disabled={busy || permissionDenied}>
+				<CardFormFields
+					bind:values={form}
+					bind:errors
+					{cardTypes}
+					mode="create"
+					disabled={busy || permissionDenied}
+					{worldId}
+					onTypeChange={clearTemplateSelectionState}
+				/>
+			</fieldset>
 
 			<div class="flex flex-wrap items-center gap-2">
 				{#if !permissionDenied}
 					<button
 						type="submit"
 						class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
-						disabled={saving}
+						disabled={busy}
 					>
 						{saving ? 'Creating Card…' : draftPending ? 'Retry create' : 'Create Card'}
 					</button>

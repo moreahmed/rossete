@@ -397,7 +397,7 @@ func (h *Handler) createCardType(w http.ResponseWriter, r *http.Request, actor a
 	}
 	h.setCapabilityHeaders(w, r, actor)
 	w.Header().Set("ETag", etag(cardType.Version))
-	w.Header().Set("Location", "/api/v1/worlds/"+cardType.WorldID+"/card-types/"+cardType.ID)
+	w.Header().Set("Location", "/api/v1/worlds/"+*cardType.WorldID+"/card-types/"+cardType.ID)
 	httpx.WriteJSON(w, http.StatusCreated, cardType)
 }
 

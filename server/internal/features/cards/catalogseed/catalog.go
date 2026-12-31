@@ -1,8 +1,5 @@
-// Package catalogseed defines the immutable starter Card Type catalog and the
-// platform-owned system template catalog. Starter types/subtypes are copied
-// into each newly created World with stable system keys; system templates are
-// global immutable resources available to every World and are never copied or
-// seeded into a World.
+// Package catalogseed defines the platform-owned system Card types, subtypes,
+// and templates shared by every World.
 package catalogseed
 
 import (
@@ -11,8 +8,7 @@ import (
 	"strings"
 )
 
-// TypeDefinition is one starter Card type and the subtype names seeded beneath
-// it.
+// TypeDefinition is one system Card type and its subtype names.
 type TypeDefinition struct {
 	Name    string
 	Entries []string
@@ -78,7 +74,7 @@ var starterDefinitions = []TypeDefinition{
 	},
 }
 
-// Type is one materialized starter Card type for a specific World.
+// Type is one published system Card type.
 type Type struct {
 	ID        string
 	SystemKey string
@@ -86,7 +82,7 @@ type Type struct {
 	Subtypes  []Subtype
 }
 
-// Subtype is one materialized starter subtype.
+// Subtype is one published system subtype.
 type Subtype struct {
 	ID   string
 	Key  string
@@ -104,13 +100,10 @@ type SystemTemplate struct {
 	Version    int
 }
 
-// Catalog is the complete starter type catalog materialized for one World with
-// deterministic server-generated identifiers. System templates are global and
-// intentionally not part of a World catalog.
-type Catalog struct {
-	WorldID string
-	Types   []Type
-}
+// TypeCatalogVersion versions the published type definitions. Increment it
+// when adding a subtype to an existing type or changing a published definition.
+// Older servers then leave the newer catalog rows intact.
+const TypeCatalogVersion = 1
 
 // Definitions returns a copy of the immutable starter definitions.
 func Definitions() []TypeDefinition {
@@ -123,7 +116,8 @@ func Definitions() []TypeDefinition {
 	return result
 }
 
-// TypeKey returns the stable platform key for a starter type name.
+// TypeKey returns the stable platform key for a starter type name. A published
+// name that needs a rename must retain its original key and identifiers.
 func TypeKey(name string) string {
 	return slugify(name)
 }
@@ -151,57 +145,38 @@ func slugify(value string) string {
 	return strings.Trim(builder.String(), "-")
 }
 
-// Build materializes the starter type/subtype catalog for worldID. Identifiers
-// are deterministic per World so retrying seeding reuses the same identities
-// and never duplicates rows.
-func Build(worldID string) Catalog {
-	worldID = strings.ToLower(strings.TrimSpace(worldID))
-	catalog := Catalog{
-		WorldID: worldID,
-		Types:   make([]Type, 0, len(starterDefinitions)),
-	}
+// SystemTypes returns the platform type catalog, with stable shared IDs.
+func SystemTypes() []Type {
+	types := make([]Type, 0, len(starterDefinitions))
 	for _, definition := range starterDefinitions {
-		typeID := deterministicID("card-type:" + worldID + ":" + definition.Name)
 		typeKey := TypeKey(definition.Name)
 		typeEntry := Type{
-			ID:        typeID,
+			ID:        SystemTypeID(typeKey),
 			SystemKey: typeKey,
 			Name:      definition.Name,
 			Subtypes:  make([]Subtype, 0, len(definition.Entries)),
 		}
 		for _, entryName := range definition.Entries {
-			subtypeID := deterministicID("card-subtype:" + worldID + ":" + definition.Name + ":" + entryName)
+			subtypeKey := SubtypeKey(entryName)
 			typeEntry.Subtypes = append(typeEntry.Subtypes, Subtype{
-				ID:   subtypeID,
-				Key:  SubtypeKey(entryName),
+				ID:   SystemSubtypeID(typeKey, subtypeKey),
+				Key:  subtypeKey,
 				Name: entryName,
 			})
 		}
-		catalog.Types = append(catalog.Types, typeEntry)
+		types = append(types, typeEntry)
 	}
-	return catalog
+	return types
 }
 
-// ResolveSubtypeID resolves a stable platform type/subtype key pair to the
-// deterministic seeded subtype ID for worldID. Callers still verify that the
-// subtype exists and is active on the resolved World type.
-func ResolveSubtypeID(worldID, typeKey, subtypeKey string) (string, bool) {
-	typeKey = strings.TrimSpace(typeKey)
-	subtypeKey = strings.TrimSpace(subtypeKey)
-	if typeKey == "" || subtypeKey == "" {
-		return "", false
-	}
-	for _, cardType := range Build(worldID).Types {
-		if cardType.SystemKey != typeKey {
-			continue
-		}
-		for _, subtype := range cardType.Subtypes {
-			if subtype.Key == subtypeKey {
-				return subtype.ID, true
-			}
-		}
-	}
-	return "", false
+// SystemTypeID returns the canonical identifier for the given platform key.
+func SystemTypeID(typeKey string) string {
+	return deterministicID("system-card-type:" + typeKey)
+}
+
+// SystemSubtypeID returns the canonical identifier for a platform subtype key.
+func SystemSubtypeID(typeKey, subtypeKey string) string {
+	return deterministicID("system-card-subtype:" + typeKey + ":" + subtypeKey)
 }
 
 // SystemTemplates returns the immutable platform system template catalog. The
@@ -244,12 +219,6 @@ func SystemTemplateByID(id string) (SystemTemplate, bool) {
 		}
 	}
 	return SystemTemplate{}, false
-}
-
-// AuditID returns the deterministic audit identifier for one seeded resource,
-// preventing duplicate audit entries when seeding is retried.
-func AuditID(worldID, kind, key string) string {
-	return deterministicID("audit:" + strings.ToLower(strings.TrimSpace(worldID)) + ":" + kind + ":" + key)
 }
 
 // deterministicID derives a stable RFC 4122 version-5 style UUID from key.

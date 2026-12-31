@@ -1,4 +1,4 @@
-﻿package cards
+package cards
 
 import (
 	"context"
@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"rossete/internal/features/accounts"
 	"rossete/internal/features/cards/catalogseed"
@@ -821,30 +821,9 @@ func createTemplateFromResponse(t *testing.T, rec *httptest.ResponseRecorder) Ca
 	return decodeCardTemplate(t, rec)
 }
 
-func TestWorldCreationSeedsStarterTypeCatalogWithoutTemplates(t *testing.T) {
+func TestHTTPSystemCardTypesAreSharedByExistingAndNewWorlds(t *testing.T) {
 	f := newCardFixture(t)
-	hookCalls := 0
-	var hookCatalog catalogseed.Catalog
-	f.worldRepo.SetCatalogSeedHook(func(worldID string, catalog catalogseed.Catalog, actorID, correlationID string, occurredAt time.Time) error {
-		hookCalls++
-		hookCatalog = catalog
-		return f.repo.SeedStarterCatalog(context.Background(), worldID, actorID, correlationID, occurredAt)
-	})
-	worldService := worlds.NewService(f.worldRepo)
-	principal := accounts.Principal{
-		AccountID: cardOwnerID, PlatformRole: accounts.RoleUser, Status: accounts.StatusActive,
-	}
-	world, svcErr := worldService.Create(context.Background(), principal, worlds.CreateRequest{Name: "Starter World"})
-	if svcErr != nil {
-		t.Fatalf("create world with catalog: %+v", svcErr)
-	}
-	if hookCalls != 1 || hookCatalog.WorldID != world.ID || len(hookCatalog.Types) != 8 {
-		t.Fatalf("catalog seed hook calls=%d world=%q catalogTypes=%d", hookCalls, hookCatalog.WorldID, len(hookCatalog.Types))
-	}
-	seededCatalog, ok := f.worldRepo.CatalogSeed(world.ID)
-	if !ok || seededCatalog.WorldID != world.ID || len(seededCatalog.Types) != 8 {
-		t.Fatalf("world repository did not retain catalog: %+v ok=%v", seededCatalog, ok)
-	}
+	worldID := createTemplateWorld(t, f, "Catalog World")
 
 	expectedCounts := map[string]int{
 		"Character": 12,
@@ -867,8 +846,8 @@ func TestWorldCreationSeedsStarterTypeCatalogWithoutTemplates(t *testing.T) {
 		"species":   0,
 	}
 	expectedOrder := []string{"Character", "Ecology", "Event", "Faction", "Item", "Location", "Lore", "Species"}
-	typeBase := "/api/v1/worlds/" + world.ID + "/card-types"
-	templateBase := "/api/v1/worlds/" + world.ID + "/card-templates"
+	typeBase := "/api/v1/worlds/" + worldID + "/card-types"
+	templateBase := "/api/v1/worlds/" + worldID + "/card-templates"
 
 	rec := f.request(http.MethodGet, typeBase, "owner", "", nil)
 	if rec.Code != http.StatusOK {
@@ -882,7 +861,7 @@ func TestWorldCreationSeedsStarterTypeCatalogWithoutTemplates(t *testing.T) {
 	totalSubtypes := 0
 	for index, cardType := range types {
 		wantName := expectedOrder[index]
-		if cardType.Name != wantName || cardType.WorldID != world.ID ||
+		if cardType.Name != wantName || cardType.WorldID != nil || cardType.Scope != CardTypeScopeSystem ||
 			cardType.Status != CardTypeStatusActive || cardType.Version != 1 ||
 			cardType.SystemKey == nil || *cardType.SystemKey != catalogseed.TypeKey(wantName) ||
 			len(cardType.PropertyDefinitions) != 0 ||
@@ -903,8 +882,8 @@ func TestWorldCreationSeedsStarterTypeCatalogWithoutTemplates(t *testing.T) {
 				t.Fatalf("duplicate seeded subtype name %q under %s", subtype.Name, cardType.Name)
 			}
 			subtypeNames[subtype.Name] = subtype.ID
-			resolved, resolvedOK := catalogseed.ResolveSubtypeID(world.ID, *cardType.SystemKey, catalogseed.SubtypeKey(subtype.Name))
-			if !resolvedOK || resolved != subtype.ID {
+			resolved := catalogseed.SystemSubtypeID(*cardType.SystemKey, catalogseed.SubtypeKey(subtype.Name))
+			if resolved != subtype.ID {
 				t.Fatalf("seeded subtype %s/%s is not resolvable by stable keys", cardType.Name, subtype.Name)
 			}
 		}
@@ -952,89 +931,19 @@ func TestWorldCreationSeedsStarterTypeCatalogWithoutTemplates(t *testing.T) {
 		}
 	}
 
-	// Seeding creates one deterministic audit entry per seeded type and no
-	// template audits.
-	audits := f.repo.AuditEntries()
-	if len(audits) != len(expectedOrder) {
-		t.Fatalf("seeded audit count = %d, want %d", len(audits), len(expectedOrder))
+	if audits := f.repo.AuditEntries(); len(audits) != 0 {
+		t.Fatalf("World creation wrote Card catalog audits: %+v", audits)
 	}
-	seenAuditIDs := make(map[string]bool, len(audits))
-	for _, audit := range audits {
-		if audit.ID == "" || seenAuditIDs[audit.ID] || audit.ActorID != cardOwnerID ||
-			audit.WorldID != world.ID || audit.ResourceID == "" ||
-			audit.ResourceType != "card_type" || audit.Action != EventCardTypeCreated {
-			t.Fatalf("unexpected seeded audit: %+v", audit)
-		}
-		seenAuditIDs[audit.ID] = true
+	// An older World without starter copies sees exactly the same identifiers.
+	olderBase := "/api/v1/worlds/" + cardWorldID + "/card-types"
+	rec = f.request(http.MethodGet, olderBase, "owner", "", nil)
+	if existing := decodeCardTypeList(t, rec); !reflect.DeepEqual(existing, types) {
+		t.Fatalf("old World catalog = %+v, want %+v", existing, types)
 	}
-
-	// Existing Worlds are not implicitly migrated.
-	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/card-types", "owner", "", nil)
-	if items := decodeCardTypeList(t, rec); len(items) != 0 {
-		t.Fatalf("existing world types were migrated: %+v", items)
-	}
-	rec = f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/card-templates", "owner", "", nil)
-	if items := decodeCardTemplateList(t, rec); len(items) != 0 {
-		t.Fatalf("existing world templates were migrated: %+v", items)
-	}
-
-	// Retrying seeding reuses deterministic identities without duplicate rows or audits.
-	if err := f.repo.SeedStarterCatalog(context.Background(), world.ID, cardOwnerID, "retry", time.Now().UTC()); err != nil {
-		t.Fatalf("retry catalog seed: %v", err)
-	}
-	if len(f.repo.AuditEntries()) != len(expectedOrder) {
-		t.Fatalf("retry catalog seed added audits: %d", len(f.repo.AuditEntries()))
-	}
-	rec = f.request(http.MethodGet, typeBase, "owner", "", nil)
-	if items := decodeCardTypeList(t, rec); len(items) != 8 {
-		t.Fatalf("retry catalog seed changed type count: %d", len(items))
-	}
-	rec = f.request(http.MethodGet, templateBase, "owner", "", nil)
-	if items := decodeCardTemplateList(t, rec); len(items) != 0 {
-		t.Fatalf("retry catalog seed created templates: %d", len(items))
-	}
-
-	// Local edits to seeded types are preserved and retries never overwrite them.
 	character := types[0]
-	subtypeJSON := make([]map[string]string, 0, len(character.Subtypes))
-	var archivedSubtypeID string
-	for index, subtype := range character.Subtypes {
-		if index == len(character.Subtypes)-1 {
-			archivedSubtypeID = subtype.ID
-			continue
-		}
-		name := subtype.Name
-		if index == 0 {
-			name = "Lead Investigator"
-		}
-		subtypeJSON = append(subtypeJSON, map[string]string{"id": subtype.ID, "name": name})
-	}
-	encodedSubtypes, err := json.Marshal(subtypeJSON)
-	if err != nil {
-		t.Fatalf("marshal edited subtypes: %v", err)
-	}
-	rec = f.request(http.MethodPatch, typeBase+"/"+character.ID, "owner",
-		fmt.Sprintf(`{"subtypes":%s}`, encodedSubtypes), map[string]string{"If-Match": `"1"`})
-	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
-		t.Fatalf("edit seeded type status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	editedType := decodeCardType(t, rec)
-	if editedType.SystemKey == nil || *editedType.SystemKey != *character.SystemKey {
-		t.Fatalf("editing seeded type changed systemKey: %+v", editedType)
-	}
-	if err := f.repo.SeedStarterCatalog(context.Background(), world.ID, cardOwnerID, "retry-edit", time.Now().UTC()); err != nil {
-		t.Fatalf("retry catalog seed after edits: %v", err)
-	}
-	if len(f.repo.AuditEntries()) != len(expectedOrder)+1 {
-		t.Fatalf("retry after edits added audits: %d", len(f.repo.AuditEntries()))
-	}
-	rec = f.request(http.MethodGet, typeBase+"/"+character.ID, "owner", "", nil)
-	editedType = decodeCardType(t, rec)
-	if editedType.Version != 2 || len(editedType.Subtypes) != 12 ||
-		subtypeByID(t, editedType, character.Subtypes[0].ID).Name != "Lead Investigator" ||
-		subtypeByID(t, editedType, character.Subtypes[0].ID).Status != CardSubtypeStatusActive ||
-		subtypeByID(t, editedType, archivedSubtypeID).Status != CardSubtypeStatusArchived {
-		t.Fatalf("retry overwrote edited seeded type: %+v", editedType)
+	rec = f.request(http.MethodGet, olderBase+"/"+character.ID, "owner", "", nil)
+	if rec.Code != http.StatusOK || !reflect.DeepEqual(decodeCardType(t, rec), character) {
+		t.Fatalf("old World global type detail = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1141,9 +1050,6 @@ func TestHTTPCardUntypedTemplateCRUDAndApply(t *testing.T) {
 
 func TestHTTPCardSystemTemplateCatalogApplyAndDuplication(t *testing.T) {
 	f := newCardFixture(t)
-	if err := f.repo.SeedStarterCatalog(context.Background(), cardWorldID, cardOwnerID, "seed", time.Now().UTC()); err != nil {
-		t.Fatalf("seed starter catalog: %v", err)
-	}
 
 	typeBase := "/api/v1/worlds/" + cardWorldID + "/card-types"
 	rec := f.request(http.MethodGet, typeBase, "owner", "", nil)
@@ -1160,10 +1066,7 @@ func TestHTTPCardSystemTemplateCatalogApplyAndDuplication(t *testing.T) {
 	if character.ID == "" {
 		t.Fatalf("seeded Character type missing")
 	}
-	investigatorSubtypeID, ok := catalogseed.ResolveSubtypeID(cardWorldID, "character", "investigator")
-	if !ok {
-		t.Fatalf("Investigator subtype not resolvable")
-	}
+	investigatorSubtypeID := catalogseed.SystemSubtypeID("character", "investigator")
 
 	rec = f.request(http.MethodGet, "/api/v1/system/card-templates", "", "", nil)
 	if rec.Code != http.StatusUnauthorized {
@@ -1250,8 +1153,13 @@ func TestHTTPCardSystemTemplateCatalogApplyAndDuplication(t *testing.T) {
 		t.Fatalf("system apply missing template status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = f.request(http.MethodPost, systemApplyBase+"?worldId="+cardOtherWorldID, "owner", "", nil)
-	if rec.Code != http.StatusConflict || decodeCardError(t, rec).Code != "system_template_unresolved" {
-		t.Fatalf("system apply unresolved type status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("apply in World without local types = %d body=%s", rec.Code, rec.Body.String())
+	}
+	otherApplied := decodeCardTemplateApply(t, rec)
+	if otherApplied.TypeID == nil || *otherApplied.TypeID != character.ID ||
+		otherApplied.SubtypeID == nil || *otherApplied.SubtypeID != investigatorSubtypeID {
+		t.Fatalf("apply in other World returned %+v", otherApplied)
 	}
 
 	rec = f.request(http.MethodPost, systemApplyBase+"?worldId="+cardWorldID, "editor", "", nil)
@@ -1390,17 +1298,20 @@ func TestHTTPCardSystemTemplateCatalogApplyAndDuplication(t *testing.T) {
 	}
 	rec = f.request(http.MethodPost, "/api/v1/worlds/"+cardOtherWorldID+"/card-templates", "owner",
 		fmt.Sprintf(`{"name":"Other World Duplicate","sourceSystemTemplateId":%q}`, investigatorSystemTemplate.ID), nil)
-	if rec.Code != http.StatusConflict || decodeCardError(t, rec).Code != "system_template_unresolved" {
-		t.Fatalf("unresolved duplicate in other world status = %d body=%s", rec.Code, rec.Body.String())
+	otherDuplicate := createTemplateFromResponse(t, rec)
+	if otherDuplicate.WorldID != cardOtherWorldID || otherDuplicate.TypeID == nil ||
+		*otherDuplicate.TypeID != character.ID || otherDuplicate.SubtypeID == nil ||
+		*otherDuplicate.SubtypeID != investigatorSubtypeID {
+		t.Fatalf("duplicate in other World returned %+v", otherDuplicate)
 	}
 
-	// System template values must validate against current target type definitions.
-	rec = f.request(http.MethodPatch, typeBase+"/"+character.ID, "admin",
-		`{"propertyDefinitions":[{"key":"title","label":"Title","kind":"text","required":true}]}`,
-		map[string]string{"If-Match": `"1"`})
-	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
-		t.Fatalf("update Character definitions status = %d body=%s", rec.Code, rec.Body.String())
-	}
+	// A new system publication can supply property definitions. Validate the
+	// same published definitions for apply and duplicate.
+	character.PropertyDefinitions = []CardPropertyDefinition{{
+		Key: "title", Label: "Title", Kind: PropertyKindText, Required: true,
+	}}
+	f.repo.SeedCardType(character)
+
 	rec = f.request(http.MethodPost, base, "admin",
 		fmt.Sprintf(`{"name":"Missing Values","sourceSystemTemplateId":%q}`, investigatorSystemTemplate.ID), nil)
 	if rec.Code != http.StatusUnprocessableEntity || !hasCardFieldError(decodeCardError(t, rec), "propertyValues.title") {
@@ -1422,18 +1333,15 @@ func TestHTTPCardSystemTemplateCatalogApplyAndDuplication(t *testing.T) {
 	}
 }
 
-func createSeededTemplateWorld(t *testing.T, f *cardFixture, name string) string {
+func createTemplateWorld(t *testing.T, f *cardFixture, name string) string {
 	t.Helper()
-	f.worldRepo.SetCatalogSeedHook(func(worldID string, catalog catalogseed.Catalog, actorID, correlationID string, occurredAt time.Time) error {
-		return f.repo.SeedStarterCatalog(context.Background(), worldID, actorID, correlationID, occurredAt)
-	})
 	worldService := worlds.NewService(f.worldRepo)
 	principal := accounts.Principal{
 		AccountID: cardOwnerID, PlatformRole: accounts.RoleUser, Status: accounts.StatusActive,
 	}
 	world, svcErr := worldService.Create(context.Background(), principal, worlds.CreateRequest{Name: name})
 	if svcErr != nil {
-		t.Fatalf("create seeded world: %+v", svcErr)
+		t.Fatalf("create World: %+v", svcErr)
 	}
 	return world.ID
 }
@@ -1450,20 +1358,20 @@ func findSystemTemplate(t *testing.T, items []SystemCardTemplate, typeKey, subty
 	return SystemCardTemplate{}
 }
 
-func worldTypeBySystemKey(t *testing.T, items []CardType, systemKey string) CardType {
+func systemTypeByKey(t *testing.T, items []CardType, systemKey string) CardType {
 	t.Helper()
 	for _, item := range items {
-		if item.SystemKey != nil && *item.SystemKey == systemKey {
+		if item.Scope == CardTypeScopeSystem && item.SystemKey != nil && *item.SystemKey == systemKey {
 			return item
 		}
 	}
-	t.Fatalf("world Card type with system key %q not found: %+v", systemKey, items)
+	t.Fatalf("system Card type with key %q not found: %+v", systemKey, items)
 	return CardType{}
 }
 
 func TestHTTPCardTemplateSystemCatalogAndApply(t *testing.T) {
 	f := newCardFixture(t)
-	worldID := createSeededTemplateWorld(t, f, "System Catalog World")
+	worldID := createTemplateWorld(t, f, "System Catalog World")
 	f.worldRepo.SeedMembership(worlds.Membership{
 		WorldID: worldID, AccountID: cardViewerID, RoleID: worlds.RoleViewer, Status: worlds.MembershipActive,
 	})
@@ -1522,7 +1430,7 @@ func TestHTTPCardTemplateSystemCatalogAndApply(t *testing.T) {
 		t.Fatalf("list seeded world types status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	worldTypes := decodeCardTypeList(t, rec)
-	characterType := worldTypeBySystemKey(t, worldTypes, "character")
+	characterType := systemTypeByKey(t, worldTypes, "character")
 	var investigatorSubtype CardSubtype
 	for _, subtype := range characterType.Subtypes {
 		if subtype.Name == "Investigator" {
@@ -1589,24 +1497,53 @@ func TestHTTPCardTemplateSystemCatalogAndApply(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid worldId system apply status = %d body=%s", rec.Code, rec.Body.String())
 	}
+	typePath := "/api/v1/worlds/" + worldID + "/card-types/" + characterType.ID
+	headers := map[string]string{"If-Match": `"1"`}
+	rec = f.request(http.MethodPatch, typePath, "owner", `{"subtypes":[]}`, headers)
+	if rec.Code != http.StatusForbidden || decodeCardError(t, rec).Code != "system_card_type_read_only" {
+		t.Fatalf("edit system type = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = f.request(http.MethodDelete, typePath, "owner", "", headers)
+	if rec.Code != http.StatusForbidden || decodeCardError(t, rec).Code != "system_card_type_read_only" {
+		t.Fatalf("archive system type = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Legacy customizations retain their own identity and never override system resolution.
+	legacy := cloneCardType(characterType)
+	legacy.ID = "50000000-0000-4000-8000-000000000001"
+	legacy.WorldID = testStringPtr(cardWorldID)
+	legacy.Name = "Legacy Character"
+	legacy.Subtypes = []CardSubtype{{
+		ID: "50000000-0000-4000-8000-000000000002", Name: "Local Investigator",
+		Status: CardSubtypeStatusActive,
+	}}
+	f.repo.SeedCardType(legacy)
+	legacyPath := "/api/v1/worlds/" + cardWorldID + "/card-types/" + legacy.ID
+	rec = f.request(http.MethodPatch, legacyPath, "owner", `{"name":"Renamed Legacy Character"}`, headers)
+	if rec.Code != http.StatusOK || decodeCardType(t, rec).Scope != CardTypeScopeWorld {
+		t.Fatalf("edit legacy type = %d body=%s", rec.Code, rec.Body.String())
+	}
 	rec = f.request(http.MethodPost, "/api/v1/system/card-templates/"+investigatorTemplate.ID+"/apply?worldId="+cardWorldID, "owner", "", nil)
-	if rec.Code != http.StatusConflict || decodeCardError(t, rec).Code != "system_template_unresolved" {
-		t.Fatalf("unresolved type system apply status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("apply with legacy type present = %d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = f.request(http.MethodPatch, "/api/v1/worlds/"+worldID+"/card-types/"+characterType.ID, "owner",
-		`{"subtypes":[]}`, map[string]string{"If-Match": `"1"`})
-	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != `"2"` {
-		t.Fatalf("archive seeded subtypes status = %d body=%s", rec.Code, rec.Body.String())
+	legacyWorldApplied := decodeCardTemplateApply(t, rec)
+	if legacyWorldApplied.TypeID == nil || *legacyWorldApplied.TypeID != characterType.ID ||
+		legacyWorldApplied.SubtypeID == nil || *legacyWorldApplied.SubtypeID != investigatorSubtype.ID {
+		t.Fatalf("legacy type affected shared resolution: %+v", legacyWorldApplied)
 	}
+
+	characterType.Subtypes = nil
+	f.repo.SeedCardType(characterType)
 	rec = f.request(http.MethodPost, applyPath, "owner", "", nil)
 	if rec.Code != http.StatusConflict || decodeCardError(t, rec).Code != "system_template_unresolved" {
-		t.Fatalf("unresolved subtype system apply status = %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("unresolved system subtype status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestHTTPCardTemplateSystemDuplicateAndProvenance(t *testing.T) {
 	f := newCardFixture(t)
-	worldID := createSeededTemplateWorld(t, f, "Duplicate World")
+	worldID := createTemplateWorld(t, f, "Duplicate World")
 	rec := f.request(http.MethodGet, "/api/v1/system/card-templates", "owner", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list system templates status = %d body=%s", rec.Code, rec.Body.String())
@@ -1615,7 +1552,7 @@ func TestHTTPCardTemplateSystemDuplicateAndProvenance(t *testing.T) {
 	systemTemplate := findSystemTemplate(t, systemTemplates, "character", "investigator")
 	rec = f.request(http.MethodGet, "/api/v1/worlds/"+worldID+"/card-types", "owner", "", nil)
 	worldTypes := decodeCardTypeList(t, rec)
-	characterType := worldTypeBySystemKey(t, worldTypes, "character")
+	characterType := systemTypeByKey(t, worldTypes, "character")
 	var investigatorID string
 	for _, subtype := range characterType.Subtypes {
 		if subtype.Name == "Investigator" {
@@ -1715,7 +1652,6 @@ func TestHTTPCardTemplateSystemDuplicateAndProvenance(t *testing.T) {
 		{"supplied subtypeId omitted requirement", worldID, fmt.Sprintf(`{"name":"Bad Subtype","sourceSystemTemplateId":%q,"subtypeId":%q}`, systemTemplate.ID, investigatorID), http.StatusUnprocessableEntity, "", "subtypeId"},
 		{"invalid source id", worldID, `{"name":"Bad Source","sourceSystemTemplateId":"not-a-uuid"}`, http.StatusUnprocessableEntity, "", "sourceSystemTemplateId"},
 		{"unknown source id", worldID, fmt.Sprintf(`{"name":"Missing Source","sourceSystemTemplateId":%q}`, cardMissingCardID), http.StatusNotFound, "system_template_not_found", ""},
-		{"unresolved type key", cardWorldID, fmt.Sprintf(`{"name":"Unresolved","sourceSystemTemplateId":%q}`, systemTemplate.ID), http.StatusConflict, "system_template_unresolved", ""},
 		{"non-empty property values", worldID, fmt.Sprintf(`{"name":"Bad Props","sourceSystemTemplateId":%q,"propertyValues":{"title":"Nope"}}`, systemTemplate.ID), http.StatusUnprocessableEntity, "", "propertyValues.title"},
 		{"duplicate custom name", worldID, fmt.Sprintf(`{"name":"Edited Investigator","sourceSystemTemplateId":%q}`, systemTemplate.ID), http.StatusConflict, "card_template_conflict", "name"},
 		{"invalid content block", worldID, fmt.Sprintf(`{"name":"Bad Block","sourceSystemTemplateId":%q,"contentBlocks":[{"id":%q,"type":"text","data":{}}]}`, systemTemplate.ID, cardBlockID1), http.StatusUnprocessableEntity, "", "contentBlocks[0].data.text"},

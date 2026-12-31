@@ -1,6 +1,10 @@
 <script lang="ts">
 	import type { CardTemplate, CardType, SystemCardTemplate } from '#lib/api/cards.ts';
-	import { cardTemplateSelectionKey, type CardTemplateSelection } from '#lib/cards/templates.ts';
+	import {
+		cardTemplateSelectionKey,
+		systemTemplateType,
+		type CardTemplateSelection
+	} from '#lib/cards/templates.ts';
 
 	interface Props {
 		cardTypes: CardType[];
@@ -80,9 +84,7 @@
 		typeLabel: string;
 		subtypeLabel: string;
 	} {
-		const type = template.typeKey
-			? (cardTypes.find((entry) => entry.systemKey === template.typeKey) ?? null)
-			: null;
+		const type = systemTemplateType(cardTypes, template.typeKey);
 		const typeLabel = !template.typeKey ? 'Untyped' : (type?.name ?? template.typeKey);
 		return { typeLabel, subtypeLabel: template.subtypeKey ?? '' };
 	}
@@ -114,11 +116,11 @@
 		const active = templates.filter((template) => template.status === 'active');
 		const scoped = !selectedTypeId
 			? active
-			: active.filter((template) => template.typeId === null || template.typeId === selectedTypeId);
+			: active.filter((template) => template.typeId === selectedTypeId);
 		return scoped.map((template) => ({ source: 'world' as const, template }));
 	});
-	let systemSelections = $derived.by((): CardTemplateSelection[] =>
-		systemTemplates.map((template) => ({ source: 'system' as const, template }))
+	let systemSelections = $derived(
+		systemTemplates.map((template): CardTemplateSelection => ({ source: 'system', template }))
 	);
 	let allSelections = $derived([...systemSelections, ...worldSelections]);
 	let allOptions = $derived(allSelections.map(buildOption));

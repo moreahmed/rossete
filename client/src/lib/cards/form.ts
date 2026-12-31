@@ -527,7 +527,9 @@ function propertyKeyFromField(field: string): string | null {
 
 export function mapCardFieldErrors(
 	fieldErrors: FieldError[],
-	definitions: CardPropertyDefinition[]
+	definitions: CardPropertyDefinition[],
+	form: CardFormValues,
+	mode: 'create' | 'edit'
 ): { mapped: Record<string, string>; unmapped: string[] } {
 	const mapped: Record<string, string> = {};
 	const unmapped: string[] = [];
@@ -543,7 +545,7 @@ export function mapCardFieldErrors(
 		if (
 			field === 'name' ||
 			field === 'typeId' ||
-			field === 'subtypeId' ||
+			(field === 'subtypeId' && form.typeId) ||
 			field === 'parentDocumentId'
 		) {
 			assign(field, item.message);
@@ -573,9 +575,10 @@ export function mapCardFieldErrors(
 			assign('contentBlocks', item.message);
 		} else if (field.startsWith('contentBlocks[')) {
 			const indexMatch = /^contentBlocks\[(\d+)\]/.exec(field);
-			if (indexMatch) assign(`block.${indexMatch[1]}`, item.message);
+			if (mode === 'create' && indexMatch && Number(indexMatch[1]) < form.contentBlocks.length)
+				assign(`block.${indexMatch[1]}`, item.message);
 			else unmapped.push(`${field}: ${item.message}`);
-		} else if (CARD_RENDERED_FIELDS.includes(field)) {
+		} else if (field !== 'subtypeId' && CARD_RENDERED_FIELDS.includes(field)) {
 			assign(field, item.message);
 		} else {
 			unmapped.push(`${field}: ${item.message}`);

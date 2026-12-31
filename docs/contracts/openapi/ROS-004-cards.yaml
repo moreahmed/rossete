@@ -2,7 +2,10 @@ openapi: 3.1.0
 info:
   title: Rossete Cards API
   version: 1.1.0
-  description: World-scoped Card CRUD and Card type management contract for ROS-004 and ROS-005. Cards may be typed or untyped; media bytes are managed by the media subsystem.
+  description: >-
+    World-scoped Card CRUD and custom Card type management for ROS-004 and
+    ROS-005. Cards can use a published system type, a type owned by their World,
+    or no type. Media bytes are managed by the media subsystem.
 servers:
   - url: /api/v1
 security:
@@ -156,12 +159,17 @@ paths:
     get:
       tags: [Card types]
       operationId: listCardTypes
-      summary: List active Card types and property definitions
+      summary: List available system and World Card types and property definitions
+      description: >-
+        Includes the published system catalog for every accessible World,
+        regardless of when it was created, plus definitions owned by the
+        requested World. System type and subtype IDs are the same across
+        Worlds. Legacy World definitions retain their original IDs and scope.
       parameters:
         - name: includeArchived
           in: query
           schema: { type: boolean, default: false }
-          description: When true and the caller can manage Card types, include archived types and archived subtypes.
+          description: When true and the caller can manage Card types, include archived World types and subtypes.
       responses:
         '200':
           description: Active types with their active subtypes; managers may include archived definitions for administration
@@ -214,7 +222,7 @@ paths:
     get:
       tags: [Card types]
       operationId: getCardType
-      summary: Get a Card type and its current version
+      summary: Get an available system or World Card type and its current version
       responses:
         '200':
           description: Card type details
@@ -232,7 +240,8 @@ paths:
     patch:
       tags: [Card types]
       operationId: updateCardType
-      summary: Update a Card type definition
+      summary: Update a World-owned Card type definition
+      description: System types are read-only. World mutations of system types return 403 with code system_card_type_read_only.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -263,7 +272,8 @@ paths:
     delete:
       tags: [Card types]
       operationId: archiveCardType
-      summary: Archive a Card type without invalidating existing Cards
+      summary: Archive a World-owned Card type without invalidating existing Cards
+      description: System types are read-only. World mutations of system types return 403 with code system_card_type_read_only.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       responses:
@@ -368,13 +378,22 @@ components:
     CardType:
       type: object
       additionalProperties: false
-      required: [id, worldId, systemKey, name, subtypes, propertyDefinitions, status, version]
+      required: [id, scope, worldId, systemKey, name, subtypes, propertyDefinitions, status, version]
       properties:
         id: { type: string, format: uuid }
-        worldId: { type: string, format: uuid }
+        scope:
+          type: string
+          enum: [system, world]
+          description: Ownership of the type and all of its subtypes.
+        worldId:
+          type: [string, 'null']
+          format: uuid
+          description: Owning World UUID for World types. Null for system types.
         systemKey:
           type: [string, 'null']
-          description: Immutable platform key for a built-in system type; null for a World-created custom type.
+          description: >-
+            Stable key for a system type. Legacy World definitions may retain a
+            non-null provenance key. Use scope to determine ownership.
         name: { type: string }
         subtypes:
           type: array
@@ -499,7 +518,7 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Null for an untyped Card; non-null for a typed Card.
+          description: A system type or a type owned by this World. Null for an untyped Card.
         subtypeId:
           type: [string, 'null']
           format: uuid
@@ -539,7 +558,7 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Optional. Omit or set null to create an untyped Card.
+          description: Optional active system type or active type owned by this World. Omit or set null to create an untyped Card.
         subtypeId: { type: [string, 'null'], format: uuid }
         coverImage:
           oneOf:
@@ -569,7 +588,10 @@ components:
         typeId:
           type: [string, 'null']
           format: uuid
-          description: Null converts a Card to untyped only when subtypeId is null and typed properties are explicitly cleared.
+          description: >-
+            A new classification must use an active system type or an active
+            type owned by this World. Null converts a Card to untyped only
+            when subtypeId is null and typed properties are explicitly cleared.
         subtypeId: { type: [string, 'null'], format: uuid }
         coverImage:
           oneOf:
@@ -632,12 +654,10 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Conflict:
-      description: Duplicate active name, property-schema incompatibility, or invalid lifecycle change
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
-    Conflict:
-      description: Invalid type/subtype transition or typed-to-untyped conversion without explicit property clearing.
+      description: >-
+        Duplicate active name, property schema incompatibility, invalid
+        lifecycle or type/subtype transition, or typed-to-untyped conversion
+        without explicit property clearing.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

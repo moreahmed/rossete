@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"rossete/internal/features/cards/catalogseed"
 )
 
 // CardListFilter is the repository-level Card query.
@@ -36,7 +34,6 @@ type Repository interface {
 	GetCardTemplate(ctx context.Context, worldID, templateID string) (CardTemplate, error)
 	ListCardTemplates(ctx context.Context, filter CardTemplateListFilter) ([]CardTemplate, error)
 	UpdateCardTemplate(ctx context.Context, template CardTemplate, expectedVersion int, audit AuditEntry) error
-	SeedStarterCatalog(ctx context.Context, worldID, actorID, correlationID string, occurredAt time.Time) error
 }
 
 type idempotencyEntry struct {
@@ -55,12 +52,16 @@ type MemoryRepository struct {
 }
 
 func NewMemoryRepository() *MemoryRepository {
-	return &MemoryRepository{
+	repo := &MemoryRepository{
 		cards:         make(map[string]Card),
 		cardTypes:     make(map[string]CardType),
 		cardTemplates: make(map[string]CardTemplate),
 		idempotency:   make(map[string]idempotencyEntry),
 	}
+	for _, cardType := range publishedSystemCardTypes() {
+		repo.cardTypes[cardType.ID] = cardType
+	}
+	return repo
 }
 
 func idempotencyStorageKey(worldID, actorID, key string) string {
@@ -88,7 +89,7 @@ func (r *MemoryRepository) SeedCardType(cardType CardType) {
 	defer r.mu.Unlock()
 	stored := cloneCardType(cardType)
 	stored.ID = normalizeID(stored.ID)
-	stored.WorldID = normalizeID(stored.WorldID)
+	stored.WorldID = normalizeOptionalID(stored.WorldID)
 	if stored.Status == "" {
 		stored.Status = CardTypeStatusActive
 	}
@@ -262,7 +263,7 @@ func (r *MemoryRepository) CreateCardType(_ context.Context, cardType CardType, 
 		return ErrCardTypeNameExists
 	}
 	for _, existing := range r.cardTypes {
-		if normalizeID(existing.WorldID) == normalizeID(cardType.WorldID) &&
+		if optionalIDsEqual(existing.WorldID, cardType.WorldID) &&
 			normalizeID(string(existing.Status)) == normalizeID(string(CardTypeStatusActive)) &&
 			strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(cardType.Name)) {
 			return ErrCardTypeNameExists
@@ -270,7 +271,7 @@ func (r *MemoryRepository) CreateCardType(_ context.Context, cardType CardType, 
 	}
 	stored := cloneCardType(cardType)
 	stored.ID = id
-	stored.WorldID = normalizeID(stored.WorldID)
+	stored.WorldID = normalizeOptionalID(stored.WorldID)
 	r.cardTypes[id] = stored
 	r.audit = append(r.audit, cloneAudit(audit))
 	return nil
@@ -280,7 +281,7 @@ func (r *MemoryRepository) GetCardType(_ context.Context, worldID, typeID string
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	cardType, ok := r.cardTypes[normalizeID(typeID)]
-	if !ok || normalizeID(cardType.WorldID) != normalizeID(worldID) {
+	if !ok || (cardType.WorldID != nil && *cardType.WorldID != normalizeID(worldID)) {
 		return CardType{}, ErrCardTypeNotFound
 	}
 	return cloneCardType(cardType), nil
@@ -292,7 +293,7 @@ func (r *MemoryRepository) ListCardTypes(_ context.Context, worldID string) ([]C
 	world := normalizeID(worldID)
 	result := make([]CardType, 0)
 	for _, cardType := range r.cardTypes {
-		if normalizeID(cardType.WorldID) != world {
+		if cardType.WorldID != nil && *cardType.WorldID != world {
 			continue
 		}
 		result = append(result, cloneCardType(cardType))
@@ -313,7 +314,7 @@ func (r *MemoryRepository) UpdateCardType(_ context.Context, cardType CardType, 
 	defer r.mu.Unlock()
 	id := normalizeID(cardType.ID)
 	current, ok := r.cardTypes[id]
-	if !ok || normalizeID(current.WorldID) != normalizeID(cardType.WorldID) {
+	if !ok || current.WorldID == nil || !optionalIDsEqual(current.WorldID, cardType.WorldID) {
 		return ErrCardTypeNotFound
 	}
 	if current.Version != expectedVersion {
@@ -324,7 +325,7 @@ func (r *MemoryRepository) UpdateCardType(_ context.Context, cardType CardType, 
 			if otherID == id {
 				continue
 			}
-			if normalizeID(existing.WorldID) == normalizeID(cardType.WorldID) &&
+			if optionalIDsEqual(existing.WorldID, cardType.WorldID) &&
 				normalizeID(string(existing.Status)) == normalizeID(string(CardTypeStatusActive)) &&
 				strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(cardType.Name)) {
 				return ErrCardTypeNameExists
@@ -333,7 +334,7 @@ func (r *MemoryRepository) UpdateCardType(_ context.Context, cardType CardType, 
 	}
 	stored := cloneCardType(cardType)
 	stored.ID = id
-	stored.WorldID = normalizeID(stored.WorldID)
+	stored.WorldID = normalizeOptionalID(stored.WorldID)
 	r.cardTypes[id] = stored
 	r.audit = append(r.audit, cloneAudit(audit))
 	return nil
@@ -491,58 +492,6 @@ func templateHasSubtype(cardType CardType, subtypeID string) bool {
 		}
 	}
 	return false
-}
-
-// SeedStarterCatalog idempotently adds missing starter catalog rows to an
-// existing World without overwriting edited seed copies or duplicating audits.
-func (r *MemoryRepository) SeedStarterCatalog(
-	_ context.Context,
-	worldID, actorID, correlationID string,
-	occurredAt time.Time,
-) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	worldID = normalizeID(worldID)
-	actorID = normalizeID(actorID)
-	catalog := catalogseed.Build(worldID)
-	for _, seedType := range catalog.Types {
-		typeID := normalizeID(seedType.ID)
-		if _, exists := r.cardTypes[typeID]; !exists {
-			nameTaken := false
-			for _, existing := range r.cardTypes {
-				if normalizeID(existing.WorldID) == worldID &&
-					existing.Status == CardTypeStatusActive &&
-					strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(seedType.Name)) {
-					nameTaken = true
-					break
-				}
-			}
-			if !nameTaken {
-				subtypes := make([]CardSubtype, len(seedType.Subtypes))
-				for index, subtype := range seedType.Subtypes {
-					subtypes[index] = CardSubtype{
-						ID: normalizeID(subtype.ID), Name: subtype.Name, Status: CardSubtypeStatusActive,
-					}
-				}
-				var systemKey *string
-				if strings.TrimSpace(seedType.SystemKey) != "" {
-					key := strings.TrimSpace(seedType.SystemKey)
-					systemKey = &key
-				}
-				r.cardTypes[typeID] = CardType{
-					ID: typeID, WorldID: worldID, SystemKey: systemKey, Name: seedType.Name, Subtypes: subtypes,
-					PropertyDefinitions: []CardPropertyDefinition{}, Status: CardTypeStatusActive, Version: 1,
-				}
-				r.audit = append(r.audit, AuditEntry{
-					ID: catalogseed.AuditID(worldID, "card-type", seedType.Name), ActorID: actorID,
-					WorldID: worldID, ResourceType: "card_type", ResourceID: typeID,
-					Action: EventCardTypeCreated, ChangedFields: []string{"name", "systemKey", "subtypes", "propertyDefinitions"},
-					CorrelationID: correlationID, OccurredAt: occurredAt,
-				})
-			}
-		}
-	}
-	return nil
 }
 
 // AuditEntries returns persisted audit entries in insertion order.

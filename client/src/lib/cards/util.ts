@@ -1,3 +1,10 @@
+import type { CardType } from '#lib/api/cards.ts';
+
+export function cardTypeLabel(type: CardType): string {
+	const source = type.scope === 'system' ? ' (System)' : type.systemKey ? ' (World)' : '';
+	return `${type.name}${source}${type.status === 'archived' ? ' (archived)' : ''}`;
+}
+
 export function isUuid(value: string): boolean {
 	return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim());
 }

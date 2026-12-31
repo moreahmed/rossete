@@ -11,6 +11,7 @@
 	import { cardErrorText } from '#lib/cards/errors.ts';
 	import type { CardTemplateFormValues } from '#lib/cards/templates.ts';
 	import { propertyKindLabel } from '#lib/cards/types.ts';
+	import { cardTypeLabel } from '#lib/cards/util.ts';
 	import BlockEditor from '#lib/components/cards/BlockEditor.svelte';
 	import CardReferencePicker from '#lib/components/cards/CardReferencePicker.svelte';
 
@@ -276,7 +277,7 @@
 							value={type.id}
 							disabled={type.status === 'archived' && type.id !== originalTemplate?.typeId}
 						>
-							{type.name}{type.status === 'archived' ? ' (archived)' : ''}
+							{cardTypeLabel(type)}
 						</option>
 					{/each}
 				</select>

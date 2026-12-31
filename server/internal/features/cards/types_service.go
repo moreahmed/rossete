@@ -229,7 +229,8 @@ func (s *Service) CreateCardType(ctx context.Context, actor accounts.Principal, 
 
 	cardType := CardType{
 		ID:                  s.newID(),
-		WorldID:             auth.world.ID,
+		WorldID:             &auth.world.ID,
+		Scope:               CardTypeScopeWorld,
 		Name:                name,
 		Subtypes:            subtypes,
 		PropertyDefinitions: definitions,
@@ -290,6 +291,9 @@ func (s *Service) UpdateCardType(ctx context.Context, actor accounts.Principal, 
 			return CardType{}, notFound("card_type_not_found", "Card type was not found.")
 		}
 		return CardType{}, unavailable("Card service is temporarily unavailable. Try again shortly.")
+	}
+	if current.Scope == CardTypeScopeSystem {
+		return CardType{}, systemCardTypeReadOnly()
 	}
 	if !expected.matches(current.Version) {
 		return CardType{}, preconditionFailed("Card type", current.Version)
@@ -471,6 +475,9 @@ func (s *Service) ArchiveCardType(ctx context.Context, actor accounts.Principal,
 			return notFound("card_type_not_found", "Card type was not found.")
 		}
 		return unavailable("Card service is temporarily unavailable. Try again shortly.")
+	}
+	if current.Scope == CardTypeScopeSystem {
+		return systemCardTypeReadOnly()
 	}
 	if current.Status == CardTypeStatusArchived {
 		return nil

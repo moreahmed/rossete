@@ -161,10 +161,22 @@
 				</div>
 				<div class="flex flex-wrap items-center gap-2">
 					<a
+						href={resolve('/worlds/[worldId]/documents/[[documentId]]', { worldId: world.id })}
+						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+					>
+						Documents
+					</a>
+					<a
 						href={resolve('/worlds/[worldId]/cards', { worldId: world.id })}
 						class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
 					>
 						Cards
+					</a>
+					<a
+						href={resolve('/worlds/[worldId]/media', { worldId: world.id })}
+						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
+					>
+						Media gallery
 					</a>
 					<a
 						href={resolve('/worlds/[worldId]/settings', { worldId: world.id })}

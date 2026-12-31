@@ -47,7 +47,11 @@ func CORS(allowedOrigins []string) func(http.Handler) http.Handler {
 					}
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, If-Match, X-World-ID, X-Request-ID")
-					w.Header().Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, X-Request-ID, X-Rossete-Can-Create-Cards, X-Rossete-Can-Update-Cards, X-Rossete-Can-Delete-Cards, X-Rossete-Can-Manage-Card-Types, X-Rossete-Can-Update-Preferences")
+					w.Header().Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, X-Request-ID, "+
+						"X-Rossete-Can-Create-Cards, X-Rossete-Can-Update-Cards, X-Rossete-Can-Delete-Cards, X-Rossete-Can-Manage-Card-Types, "+
+						"X-Rossete-Can-Update-Preferences, X-Rossete-Can-Create-Documents, X-Rossete-Can-View-Archived-Documents, "+
+						"X-Rossete-Can-Create-Document-Children, X-Rossete-Can-Update-Document, X-Rossete-Can-Archive-Document, X-Rossete-Can-Restore-Document, "+
+						"X-Rossete-Can-Manage-Media")
 					w.Header().Set("Access-Control-Max-Age", "600")
 				}
 			}

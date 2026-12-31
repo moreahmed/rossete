@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
@@ -16,7 +16,9 @@
 	} from '#lib/api/cards.ts';
 	import { getWorld, type World } from '#lib/api/worlds.ts';
 	import { toCardPageError, type PageErrorState } from '#lib/cards/errors.ts';
-	import { formatCardTimestamp, isUuid } from '#lib/cards/util.ts';
+	import { readCardResource } from '#lib/cards/read-cache.ts';
+	import { cardTypeLabel, formatCardTimestamp, isUuid } from '#lib/cards/util.ts';
+	import ParentDocumentPicker from '#lib/components/cards/ParentDocumentPicker.svelte';
 
 	let { data }: PageProps = $props();
 
@@ -31,6 +33,8 @@
 	let loadingSetup = $state(true);
 	let loading = $state(false);
 	let loadedOnce = $state(false);
+	let cachedSetup = $state(false);
+	let cachedPage = $state(false);
 	let setupError = $state<PageErrorState | null>(null);
 	let pageError = $state<PageErrorState | null>(null);
 	let capabilities = $state<CardCapabilities>({
@@ -54,9 +58,13 @@
 	);
 
 	let hasFilters = $derived(Boolean(filterQuery.trim() || filterTypeId || filterParent.trim()));
-	let canCreate = $derived(!permissionDenied && (capabilities.canCreate ?? true));
+	let canCreate = $derived(
+		!cachedSetup && !cachedPage && !permissionDenied && (capabilities.canCreate ?? true)
+	);
 	let canManageTypes = $derived(
 		Boolean(
+			!cachedSetup &&
+			!cachedPage &&
 			world &&
 			(capabilities.canManageTypes ??
 				(data.session.isSuperAdmin || data.session.account?.id === world.ownerAccountId))
@@ -76,7 +84,7 @@
 		if (!typeId) return 'Untyped';
 		const type = cardTypes.find((entry) => entry.id === typeId);
 		if (!type) return 'Card type unavailable';
-		return type.status === 'archived' ? `${type.name} (archived)` : type.name;
+		return cardTypeLabel(type);
 	}
 
 	function subtypeName(typeId: string | null, subtypeId: string | null | undefined): string | null {
@@ -117,7 +125,7 @@
 		);
 	}
 
-	function syncUrl() {
+	async function syncUrl() {
 		if (typeof window === 'undefined') return;
 		const params = new SvelteURLSearchParams(page.url.searchParams.toString());
 		params.delete('query');
@@ -129,28 +137,40 @@
 		if (filterParent.trim()) params.set('parentDocumentId', filterParent.trim());
 		if (currentCursor) params.set('cursor', currentCursor);
 		const search = params.toString();
-		const path = `/worlds/${encodeURIComponent(worldId)}/cards${search ? `?${search}` : ''}`;
-		window.history.replaceState({}, '', path);
+		await replaceState(
+			resolve(search ? `/worlds/[worldId]/cards?${search}` : '/worlds/[worldId]/cards', {
+				worldId
+			}),
+			page.state
+		);
 	}
 
 	async function fetchCards(cursor: string | null, seq = requestSeq): Promise<boolean> {
 		loading = true;
 		pageError = null;
 		try {
-			const result = await listCards(worldId, {
+			const id = worldId;
+			const params = {
 				query: filterQuery.trim() || undefined,
 				typeId: filterTypeId || undefined,
 				parentDocumentId: filterParent.trim() || undefined,
 				cursor: cursor ?? undefined,
 				limit: 25
-			});
+			};
+			const { value: result, cached } = await readCardResource(
+				data.session.account?.id,
+				id,
+				['cards', params],
+				() => listCards(id, params)
+			);
 			if (seq !== requestSeq) return false;
+			cachedPage = cached;
 			cards = result.page.items;
 			nextCursor = result.page.nextCursor;
 			currentCursor = cursor;
 			capabilities = mergeCapabilities(capabilities, result.capabilities);
 			loadedOnce = true;
-			syncUrl();
+			await syncUrl();
 			await ensureReferencedCardTypes(seq, cards);
 			return true;
 		} catch (error) {
@@ -174,6 +194,8 @@
 	async function loadSetup(id: string) {
 		const seq = ++requestSeq;
 		loadingSetup = true;
+		cachedSetup = false;
+		cachedPage = false;
 		setupError = null;
 		pageError = null;
 		capabilities = {
@@ -199,11 +221,16 @@
 				? 'Card deleted. It is hidden from normal lists and lookups while its tombstone and references are retained.'
 				: null;
 		try {
-			const [worldResult, typesResult] = await Promise.all([getWorld(id), listCardTypes(id)]);
+			const account = data.session.account?.id;
+			const [worldRead, typeRead] = await Promise.all([
+				readCardResource(account, id, ['world'], () => getWorld(id)),
+				readCardResource(account, id, ['types'], () => listCardTypes(id))
+			]);
 			if (seq !== requestSeq) return;
-			world = worldResult.world;
-			cardTypes = typesResult.items;
-			capabilities = mergeCapabilities(capabilities, typesResult.capabilities);
+			cachedSetup = worldRead.cached || typeRead.cached;
+			world = worldRead.value.world;
+			cardTypes = typeRead.value.items;
+			capabilities = mergeCapabilities(capabilities, typeRead.value.capabilities);
 			const initialCursor = page.url.searchParams.get('cursor');
 			await fetchCards(initialCursor, seq);
 		} catch (error) {
@@ -273,7 +300,18 @@
 	<title>Cards · {world?.name ?? 'World'} · Rossete</title>
 </svelte:head>
 
+<svelte:window
+	ononline={() => {
+		if (cachedSetup || cachedPage) void loadSetup(worldId);
+	}}
+/>
+
 <div class="space-y-6">
+	{#if cachedSetup || cachedPage}
+		<p role="status" class="text-sm text-warning">
+			Connection unavailable. Showing previously loaded Cards.
+		</p>
+	{/if}
 	<nav aria-label="Breadcrumb" class="text-xs text-muted-foreground">
 		<a href={resolve('/worlds')} class="hover:text-foreground">Worlds</a>
 		<span aria-hidden="true"> / </span>
@@ -422,7 +460,7 @@
 				>
 					<option value="">All Card types</option>
 					{#each activeCardTypes as type (type.id)}
-						<option value={type.id}>{type.name}</option>
+						<option value={type.id}>{cardTypeLabel(type)}</option>
 					{/each}
 				</select>
 			</div>
@@ -444,6 +482,15 @@
 				{#if filterError}
 					<p id="card-parent-filter-error" class="mt-1 text-xs text-danger">{filterError}</p>
 				{/if}
+				<ParentDocumentPicker
+					{worldId}
+					disabled={loadingSetup || cachedSetup || cachedPage}
+					selectedId={filterParent}
+					onSelect={(id: string) => {
+						filterParent = id;
+						filterError = null;
+					}}
+				/>
 			</div>
 			<div class="flex items-center gap-2">
 				<button

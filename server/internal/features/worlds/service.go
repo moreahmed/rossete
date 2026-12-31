@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"rossete/internal/features/accounts"
-	"rossete/internal/features/cards/catalogseed"
 	"rossete/internal/platform/httpx"
 )
 
@@ -186,7 +185,7 @@ func (s *Service) Create(ctx context.Context, actor accounts.Principal, req Crea
 		CorrelationID: httpx.CorrelationID(ctx),
 		OccurredAt:    now,
 	}
-	if err := s.repo.CreateWorld(ctx, world, ownership, audit, catalogseed.Build(world.ID)); err != nil {
+	if err := s.repo.CreateWorld(ctx, world, ownership, audit); err != nil {
 		return World{}, mapRepoError(err)
 	}
 	s.publish(ctx, EventWorldCreated, world, actor.AccountID, changed, now)
