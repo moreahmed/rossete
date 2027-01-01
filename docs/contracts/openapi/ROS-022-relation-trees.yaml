@@ -555,36 +555,15 @@ components:
         nodes:
           type: array
           maxItems: 2000
-          items:
-            allOf:
-              - $ref: '#/components/schemas/RelationNode'
-              - type: object
-                properties:
-                  id: { type: [string, 'null'], format: uuid }
+          items: { $ref: '#/components/schemas/RelationNode' }
         edges:
           type: array
           maxItems: 5000
-          items:
-            allOf:
-              - $ref: '#/components/schemas/RelationEdge'
-              - type: object
-                properties:
-                  id: { type: [string, 'null'], format: uuid }
+          items: { $ref: '#/components/schemas/RelationEdge' }
         annotations:
           type: array
           maxItems: 2000
-          items:
-            oneOf:
-              - allOf:
-                  - $ref: '#/components/schemas/TextAnnotation'
-                  - type: object
-                    properties:
-                      id: { type: [string, 'null'], format: uuid }
-              - allOf:
-                  - $ref: '#/components/schemas/StrokeAnnotation'
-                  - type: object
-                    properties:
-                      id: { type: [string, 'null'], format: uuid }
+          items: { $ref: '#/components/schemas/Annotation' }
         viewport:
           oneOf:
             - $ref: '#/components/schemas/Viewport'
