@@ -1,0 +1,207 @@
+openapi: 3.1.0
+info:
+  title: Rossete Automatic Card Mention Detection API
+  version: 1.0.0
+  description: >-
+    ROS-013 provides a read-only preview operation that detects exact existing
+    Card names and aliases in a draft ROS-010 text block. Accepted matches are
+    persisted only by the ROS-010 content-block mutation as the ROS-012
+    cardMention node. This contract introduces no independent persistence.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Automatic Card mention detection
+paths:
+  /worlds/{worldId}/documents/{documentId}/card-mention-detections:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Automatic Card mention detection]
+      operationId: detectExistingCardMentions
+      summary: Detect existing Card names and aliases in a text-block draft
+      description: >-
+        Read-only preview. The server resolves the document World, verifies
+        document permissions, reads the canonical World autoLinkingEnabled
+        preference, and returns exact name/alias matches. It never modifies
+        document content or advances the content collection version. The
+        request snapshot is validated against the ROS-010 text provider and
+        ROS-012 cardMention schema. The If-Match header binds the request to
+        the caller's current document content collection version.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetectCardMentionsRequest'
+      responses:
+        '200':
+          description: Detection completed; matches may be empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectCardMentionsResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Automatic mode requested while World auto-linking is disabled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the current ROS-010 document content-block collection.
+      schema: { type: string, minLength: 1 }
+  responses:
+    Error:
+      description: Shared Rossete API error envelope.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    DetectCardMentionsRequest:
+      type: object
+      additionalProperties: false
+      required: [blockId, mode, content]
+      properties:
+        blockId:
+          type: string
+          format: uuid
+          description: Active text block in the path document.
+        mode:
+          type: string
+          enum: [automatic, review]
+          description: >-
+            automatic applies unique matches in the client only when the
+            canonical World preference is enabled. review always returns
+            suggestions for explicit user confirmation and never auto-applies.
+        content:
+          type: object
+          description: >-
+            Tiptap/ProseMirror JSON snapshot for the current text block.
+            Validated by the ROS-010 text provider and ROS-012 node schema.
+          additionalProperties: true
+    DetectCardMentionsResponse:
+      type: object
+      additionalProperties: false
+      required: [blockId, snapshotHash, autoLinkingEnabled, matches]
+      properties:
+        blockId:
+          type: string
+          format: uuid
+        snapshotHash:
+          type: string
+          minLength: 1
+          description: Opaque stable hash of the submitted text snapshot; used to discard stale responses.
+        autoLinkingEnabled:
+          type: boolean
+          description: Canonical server-side World preference at detection time.
+        matches:
+          type: array
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/CardMentionMatch'
+    CardMentionMatch:
+      type: object
+      additionalProperties: false
+      required: [range, matchedText, resolution, candidates]
+      properties:
+        range:
+          $ref: '#/components/schemas/TextRange'
+        matchedText:
+          type: string
+          minLength: 1
+          maxLength: 500
+        resolution:
+          type: string
+          enum: [unique, ambiguous]
+        candidates:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/CardMentionCandidate'
+    TextRange:
+      type: object
+      additionalProperties: false
+      required: [start, end, unit]
+      properties:
+        start:
+          type: integer
+          minimum: 0
+        end:
+          type: integer
+          exclusiveMinimum: 0
+        unit:
+          type: string
+          const: unicodeCodePoint
+      description: >-
+        Half-open [start,end) range in the block-local plain-text projection,
+        measured in Unicode code points, not UTF-8 bytes, UTF-16 code units,
+        or serialized JSON offsets.
+    CardMentionCandidate:
+      type: object
+      additionalProperties: false
+      required: [cardId, label, matchKind]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+          description: Canonical ID of an active, readable Card in the document World.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Safe display label for the candidate; never include protected Card metadata.
+        matchKind:
+          type: string
+          enum: [name, alias]
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds:
+          type: integer
+          minimum: 0
