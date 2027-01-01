@@ -1,0 +1,59 @@
+[WebServer] (node:37336) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:37336) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:37336) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] Could not detect a supported production environment. See https://svelte.dev/docs/kit/adapters to learn how to configure your app to run on the platform of your choosing
+
+[WebServer] (node:35776) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+
+Running 9 tests using 1 worker
+
+(node:24056) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[1/9] src\lib\sync\coordinator.e2e.ts:126:1 › keeps offline changes durable and replays them after a tab reload
+[2/9] src\lib\sync\coordinator.e2e.ts:195:1 › isolates queued changes by account and World and never replays another World
+  1) src\lib\sync\coordinator.e2e.ts:195:1 › isolates queued changes by account and World and never replays another World 
+
+    Error: expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 0
+
+      Array [
+    -   "world-a",
+        "world-b",
+      ]
+
+      272 | 	await second.start(ACCOUNT, WORLD_A);
+      273 | 	expect(secondMock.submissions).toHaveLength(0);
+    > 274 | 	expect(second.getSnapshot().operations.map((entry) => entry.worldId).sort()).toEqual([
+          | 	                                                                             ^
+      275 | 		WORLD_A,
+      276 | 		WORLD_B
+      277 | 	]);
+        at D:\S+codes\VVD_Clone\rossete\client\src\lib\sync\coordinator.e2e.ts:274:79
+
+    Error Context: test-results\src-lib-sync-coordinator.e-87978-never-replays-another-World\error-context.md
+
+
+(node:34156) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[3/9] src\lib\sync\coordinator.e2e.ts:281:1 › retries transient failures with the same operation and idempotency key
+[4/9] src\lib\sync\coordinator.e2e.ts:351:1 › submits operations for one resource strictly in sequence and one at a time
+[5/9] src\lib\sync\coordinator.e2e.ts:421:1 › preserves conflicted drafts and only overwrites after an explicit server-version or rebase action
+[6/9] src\lib\sync\coordinator.e2e.ts:513:1 › blocks revoked permissions without auto-retrying and keeps the local draft for recovery
+[7/9] src\lib\sync\coordinator.e2e.ts:558:1 › rejects local persistence failures publicly instead of losing the draft silently
+[8/9] src\lib\sync\coordinator.e2e.ts:595:1 › honors Retry-After for rate limits and backs off retryable service errors
+[9/9] src\lib\sync\coordinator.e2e.ts:641:1 › content block rebase preserves unknown blocks and fetches a fresh collection ETag
+  1 failed
+    src\lib\sync\coordinator.e2e.ts:195:1 › isolates queued changes by account and World and never replays another World 
+  8 passed (20.6s)

@@ -4,6 +4,8 @@
 	import { generateUuid } from '#lib/api/cards.ts';
 	import { documentBlocksApi } from '#lib/api/content-blocks.ts';
 	import { DocumentApiError } from '#lib/api/documents.ts';
+	import { stableStringify } from '#lib/cards/util.ts';
+	import SyncStatusIndicator from '#lib/components/sync/SyncStatusIndicator.svelte';
 	import { blockDrafts, type BlockDraft } from '#lib/documents/block-drafts.ts';
 	import {
 		blockProviders,
@@ -11,7 +13,19 @@
 		providerFor,
 		type BlockType
 	} from '#lib/documents/block-providers.ts';
-	import type { BlockInput, ContentBlock } from '#lib/documents/content-blocks.ts';
+	import type {
+		BlockInput,
+		ContentBlock,
+		ContentBlockCollection
+	} from '#lib/documents/content-blocks.ts';
+	import {
+		DOCUMENT_BLOCKS_RESOURCE_TYPE,
+		SyncStorageError,
+		operationToDocumentApiError,
+		resourceKey as makeResourceKey,
+		syncCoordinator,
+		type AckEvent
+	} from '#lib/sync/index.ts';
 
 	interface Props {
 		accountId: string;
@@ -20,10 +34,17 @@
 		canWrite: boolean;
 	}
 
+	type BlockCollectionData = ContentBlockCollection & { etag: string };
+
 	let { accountId, worldId, documentId, canWrite }: Props = $props();
 	const client = new QueryClient();
 	let key = $derived(['document-content', accountId, worldId, documentId] as const);
 	let storageKey = $derived(JSON.stringify(key));
+	let syncKey = $derived(
+		accountId && worldId && documentId
+			? makeResourceKey(accountId, worldId, DOCUMENT_BLOCKS_RESOURCE_TYPE, documentId)
+			: ''
+	);
 	let api = $derived(documentBlocksApi(worldId, documentId));
 	const blocks = createQuery(
 		() => ({
@@ -32,8 +53,10 @@
 			enabled: typeof window !== 'undefined',
 			networkMode: 'always',
 			retry: false,
-			refetchOnWindowFocus: false,
-			refetchOnReconnect: false
+			refetchOnWindowFocus: true,
+			refetchOnReconnect: true,
+			refetchInterval: 30_000,
+			refetchIntervalInBackground: false
 		}),
 		() => client
 	);
@@ -46,6 +69,8 @@
 	let busy = $state(false);
 	let removeId = $state<string>();
 	let notice = $state('');
+	let autosaveWrites: Promise<void> = Promise.resolve();
+	let acknowledgedDraft = $state('');
 	let draftProvider = $derived(draft && blockProviders[draft.input.type]);
 	let target = $derived(blocks.data?.items.find((block) => block.id === draft?.blockId));
 	let canUpdateTarget = $derived(
@@ -64,12 +89,171 @@
 	);
 
 	onMount(() => {
+		client.mount();
+		const unsubscribe = syncCoordinator().onAcknowledged(handleCoordinatorAck);
+		const unsubscribeStatus = syncCoordinator().subscribe((snapshot) => {
+			const failed = snapshot.operations.find(
+				(operation) => operation.resourceKey === syncKey && operation.lastErrorMessage
+			);
+			if (!failed) return;
+			operationError = failed.lastErrorMessage ?? '';
+			fieldErrors = failed.lastFieldErrors ?? {};
+		});
 		void restoreDraft();
+		return () => {
+			unsubscribe();
+			unsubscribeStatus();
+			client.unmount();
+		};
 	});
+
+	function applyAckToQuery(event: AckEvent) {
+		const current = client.getQueryData<BlockCollectionData>(key);
+		if (!current) return;
+		const serverVersion = event.ack.serverVersion ?? current.etag;
+		const versionBumped = serverVersion !== current.etag;
+		if (event.operationType === 'create') {
+			const block = event.ack.canonicalPayload as ContentBlock | undefined;
+			if (!block) return;
+			const exists = current.items.some((item) => item.id === block.id);
+			client.setQueryData<BlockCollectionData>(key, {
+				...current,
+				etag: serverVersion,
+				version: current.version + (versionBumped || !exists ? 1 : 0),
+				items: exists
+					? current.items.map((item) => (item.id === block.id ? block : item))
+					: [...current.items, block]
+			});
+			return;
+		}
+		if (event.operationType === 'update') {
+			const block = event.ack.canonicalPayload as ContentBlock | undefined;
+			if (!block) return;
+			client.setQueryData<BlockCollectionData>(key, {
+				...current,
+				etag: serverVersion,
+				version: current.version + (versionBumped ? 1 : 0),
+				items: current.items.map((item) => (item.id === block.id ? block : item))
+			});
+			return;
+		}
+		if (event.operationType === 'move') {
+			const snapshot = event.ack.canonicalPayload as ContentBlockCollection | undefined;
+			if (snapshot && Array.isArray(snapshot.items)) {
+				client.setQueryData<BlockCollectionData>(key, {
+					...snapshot,
+					etag: serverVersion
+				});
+			} else if (versionBumped) {
+				client.setQueryData<BlockCollectionData>(key, {
+					...current,
+					etag: serverVersion,
+					version: current.version + 1
+				});
+			}
+			return;
+		}
+		if (event.operationType === 'remove') {
+			const payload = event.submittedPayload as { blockId?: string } | undefined;
+			if (!payload?.blockId) return;
+			client.setQueryData<BlockCollectionData>(key, {
+				...current,
+				etag: serverVersion,
+				version: current.version + (versionBumped ? 1 : 0),
+				items: current.items
+					.filter((item) => item.id !== payload.blockId)
+					.map((item, index) => (item.position === index ? item : { ...item, position: index }))
+			});
+		}
+	}
+
+	function draftMatchesAck(event: AckEvent, currentDraft: BlockDraft): boolean {
+		const local = event.localPayload as { draft?: BlockDraft } | undefined;
+		const localDraft = local?.draft;
+		if (!localDraft) return false;
+		if (event.operationType === 'create') {
+			return (
+				!currentDraft.blockId &&
+				Boolean(currentDraft.createKey) &&
+				currentDraft.createKey === localDraft.createKey &&
+				stableStringify(currentDraft.input) === stableStringify(localDraft.input)
+			);
+		}
+		if (event.operationType === 'update') {
+			return (
+				Boolean(currentDraft.blockId) &&
+				currentDraft.blockId === localDraft.blockId &&
+				currentDraft.baseEtag === localDraft.baseEtag &&
+				stableStringify(currentDraft.input) === stableStringify(localDraft.input)
+			);
+		}
+		return false;
+	}
+
+	function handleCoordinatorAck(event: AckEvent) {
+		if (!accountId || !worldId || !documentId) return;
+		if (event.accountId !== accountId || event.worldId !== worldId) return;
+		if (event.resourceType !== DOCUMENT_BLOCKS_RESOURCE_TYPE || event.resourceId !== documentId) {
+			return;
+		}
+		const previousVersion = blocks.data?.etag;
+		applyAckToQuery(event);
+		const local = event.localPayload as { draft?: BlockDraft; autoSave?: boolean } | undefined;
+		const submitted = event.submittedPayload as { blockId?: string; data?: unknown } | undefined;
+		if (
+			local?.autoSave &&
+			event.operationType === 'update' &&
+			draft &&
+			submitted?.blockId &&
+			draft.blockId === submitted.blockId &&
+			event.ack.serverVersion
+		) {
+			// Acknowledging an autosave must keep the active editor and its selection alive.
+			// Only advance our own base; an unrelated remote version remains a conflict.
+			if (draft.baseEtag === previousVersion || draft.baseEtag === local.draft?.baseEtag) {
+				void storeDraft({ ...draft, baseEtag: event.ack.serverVersion });
+			}
+			acknowledgedDraft = stableStringify(submitted.data);
+			fieldErrors = {};
+			operationError = '';
+			notice = 'Block saved.';
+			return;
+		}
+		if (busy) return;
+		if (draft && draftMatchesAck(event, draft)) {
+			fieldErrors = {};
+			operationError = '';
+			void clearDraft().then(() => {
+				notice = 'Block saved.';
+			});
+		} else if (event.operationType === 'move') {
+			const payload = event.submittedPayload as { position?: number } | undefined;
+			if (typeof payload?.position === 'number') {
+				notice = `Block moved to position ${payload.position + 1}.`;
+			}
+		} else if (event.operationType === 'remove') {
+			notice = 'Block removed.';
+		}
+	}
 
 	async function restoreDraft() {
 		try {
-			draft = await blockDrafts().get(storageKey);
+			if (accountId) {
+				try {
+					await syncCoordinator().prepareAccount(accountId);
+				} catch {
+					// Legacy draft restoration still works without the sync queue.
+				}
+			}
+			let restored = await blockDrafts().get(storageKey);
+			if (!restored && syncKey && syncCoordinator().getOperationsForResource(syncKey).length > 0) {
+				const resource = syncCoordinator().getResourceState(syncKey);
+				const local = resource?.localPayload as { draft?: BlockDraft } | undefined;
+				if (local?.draft?.input) {
+					restored = { ...local.draft, key: storageKey };
+				}
+			}
+			draft = restored;
 			if (draft) notice = 'Local draft restored.';
 			storageError = '';
 		} catch {
@@ -92,6 +276,7 @@
 
 	async function clearDraft() {
 		draft = undefined;
+		acknowledgedDraft = '';
 		fieldErrors = {};
 		try {
 			await blockDrafts().delete(storageKey);
@@ -111,6 +296,7 @@
 		fieldErrors = {};
 		removeId = undefined;
 		notice = '';
+		acknowledgedDraft = block ? stableStringify(block.data) : '';
 		void storeDraft({
 			key: storageKey,
 			blockId: block?.id ?? null,
@@ -122,7 +308,51 @@
 	function changeData(data: BlockInput['data']) {
 		if (!draft || !canWrite || busy || draft.createKey) return;
 		const input = { ...draft.input, data } as BlockInput;
-		void storeDraft({ ...draft, input });
+		const pending = { ...draft, input };
+		const localWrite = storeDraft(pending);
+		// Keep new block insertion explicit. Existing supported blocks save as they are edited.
+		if (!pending.blockId) return;
+		const scope = { accountId, worldId, documentId, syncKey };
+		autosaveWrites = autosaveWrites
+			.then(async () => {
+				await localWrite;
+				if (!scope.accountId || !scope.syncKey) {
+					throw new SyncStorageError('Sign in again to save document blocks.');
+				}
+				if (pending.input.type === 'media' && !pending.input.data.mediaId) return;
+				if (!blockProviders[pending.input.type].supports(pending.input.data)) return;
+				await syncCoordinator().queueLocalChange({
+					accountId: scope.accountId,
+					worldId: scope.worldId,
+					resourceType: DOCUMENT_BLOCKS_RESOURCE_TYPE,
+					resourceId: scope.documentId,
+					operationType: 'update',
+					payload: { blockId: pending.blockId, data: pending.input.data },
+					localPayload: { draft: pending, autoSave: true },
+					baseVersion: pending.baseEtag
+				});
+			})
+			.catch((error: unknown) => {
+				operationError =
+					error instanceof SyncStorageError
+						? error.message
+						: 'This block could not be saved automatically. Keep this page open and retry saving.';
+			});
+	}
+
+	function flushAutosave(event: FocusEvent) {
+		if (
+			event.relatedTarget instanceof Node &&
+			event.currentTarget instanceof Element &&
+			event.currentTarget.contains(event.relatedTarget)
+		)
+			return;
+		const currentKey = syncKey;
+		void autosaveWrites
+			.then(() => syncCoordinator().flushResource(currentKey))
+			.catch(() => {
+				operationError = 'The block could not be synchronized. Your draft is still available here.';
+			});
 	}
 
 	async function showFailure(error: unknown, fallback: string) {
@@ -137,10 +367,76 @@
 		if (error instanceof DocumentApiError && error.status === 404) await blocks.refetch();
 	}
 
+	async function submitBlockOperation(input: {
+		operationType: 'create' | 'update' | 'move' | 'remove';
+		payload: unknown;
+		localPayload?: unknown;
+		baseVersion: string;
+		idempotencyKey?: string | null;
+		replaceExisting?: boolean;
+	}): Promise<AckEvent | undefined> {
+		if (!accountId || !worldId || !documentId || !syncKey) {
+			throw new SyncStorageError('Sign in again to save document blocks.');
+		}
+		const coordinator = syncCoordinator();
+		const existing = !input.replaceExisting
+			? coordinator
+					.getOperationsForResource(syncKey)
+					.findLast(
+						(operation) =>
+							operation.operationType === input.operationType &&
+							stableStringify(operation.payload) === stableStringify(input.payload)
+					)
+			: undefined;
+		const operation =
+			existing ??
+			(
+				await coordinator.queueLocalChange({
+					accountId,
+					worldId,
+					resourceType: DOCUMENT_BLOCKS_RESOURCE_TYPE,
+					resourceId: documentId,
+					operationType: input.operationType,
+					payload: input.payload,
+					localPayload: input.localPayload,
+					baseVersion: input.baseVersion,
+					idempotencyKey: input.idempotencyKey ?? null,
+					autoFlush: false,
+					retryConflict: true,
+					replaceExisting: input.replaceExisting === true
+				})
+			).operation;
+		if (existing?.status === 'blocked' || existing?.status === 'conflict') {
+			await coordinator.retryResource(syncKey);
+		} else {
+			await coordinator.flushResource(syncKey, { force: true, ignoreOffline: true });
+		}
+		const unresolved = coordinator.getOperation(operation.operationId);
+		if (unresolved) {
+			const failure = coordinator
+				.getOperationsForResource(syncKey)
+				.find((pending) => Boolean(pending.lastErrorCode));
+			throw operationToDocumentApiError(failure ?? unresolved);
+		}
+		const ack = coordinator.getLastAck(syncKey);
+		return ack?.operationId === operation.operationId ? ack : undefined;
+	}
+
 	async function save(useLatest: boolean) {
+		await autosaveWrites;
 		const current = blocks.data;
 		if (!draft || !current || locked || (conflict && !useLatest && !draft.createKey)) return;
-		let pending = draft;
+		let pending: BlockDraft = draft;
+		if (
+			!useLatest &&
+			pending.blockId &&
+			acknowledgedDraft === stableStringify(pending.input.data) &&
+			syncCoordinator().getOperationsForResource(syncKey).length === 0
+		) {
+			await clearDraft();
+			notice = 'Block saved.';
+			return;
+		}
 		if (pending.input.type === 'media' && !pending.input.data.mediaId) {
 			fieldErrors = { 'data.mediaId': ['Choose an existing image.'] };
 			return;
@@ -157,45 +453,45 @@
 					blockId: canUpdateTarget ? pending.blockId : null
 				};
 			}
+			let operationType: 'create' | 'update';
+			let payload: unknown;
+			let idempotencyKey: string | null = null;
 			if (pending.blockId) {
-				const result = await api.update(pending.blockId, pending.input.data, pending.baseEtag);
-				if (result.etag) {
-					client.setQueryData(key, {
-						...current,
-						etag: result.etag,
-						version: current.version + 1,
-						items: current.items.map((block) =>
-							block.id === result.value.id ? result.value : block
-						)
-					});
-				} else {
-					await blocks.refetch();
-				}
+				operationType = 'update';
+				payload = { blockId: pending.blockId, data: pending.input.data };
 			} else {
-				const retrying = !!pending.createKey;
+				operationType = 'create';
 				const createKey = pending.createKey ?? generateUuid();
 				pending = { ...pending, createKey };
-				await storeDraft(pending);
-				const result = await api.create(pending.input, pending.baseEtag, createKey);
-				if (!retrying && result.etag) {
-					client.setQueryData(key, {
-						...current,
-						etag: result.etag,
-						version: current.version + 1,
-						items: [...current.items, result.value]
-					});
-				} else {
-					// A replay reflects the current version, which may include other writes.
-					await blocks.refetch();
-				}
+				idempotencyKey = createKey;
+				payload = { input: pending.input };
 			}
+			if (!pending.baseEtag) {
+				pending = { ...pending, baseEtag: current.etag };
+			}
+			await storeDraft(pending);
+			const ack = await submitBlockOperation({
+				operationType,
+				payload,
+				localPayload: { draft: pending },
+				baseVersion: pending.baseEtag,
+				idempotencyKey,
+				replaceExisting: useLatest
+			});
+			if (ack) applyAckToQuery(ack);
 			await clearDraft();
 			notice = 'Block saved.';
 		} catch (error) {
-			if (error instanceof DocumentApiError && error.status >= 400 && error.status < 500) {
-				await storeDraft({ ...pending, createKey: undefined });
+			if (error instanceof DocumentApiError) {
+				if (error.status >= 400 && error.status < 500) {
+					await storeDraft(pending);
+				}
+				await showFailure(error, 'The block could not be saved. Try again.');
+			} else if (error instanceof SyncStorageError) {
+				operationError = error.message;
+			} else {
+				operationError = 'The block could not be saved. Try again.';
 			}
-			await showFailure(error, 'The block could not be saved. Try again.');
 		} finally {
 			busy = false;
 		}
@@ -209,30 +505,44 @@
 		fieldErrors = {};
 		notice = '';
 		removeId = undefined;
+		const isMove = position !== undefined;
+		const operationType = isMove ? 'move' : 'remove';
 		try {
-			if (position === undefined) {
-				const { etag } = await api.remove(block.id, current.etag);
-				if (etag) {
-					client.setQueryData(key, {
-						...current,
-						etag,
-						version: current.version + 1,
-						items: current.items
-							.filter((item) => item.id !== block.id)
-							.map((item, index) => (item.position === index ? item : { ...item, position: index }))
-					});
-				} else {
-					await blocks.refetch();
+			if (syncKey) {
+				for (const operation of syncCoordinator().getOperationsForResource(syncKey)) {
+					if (operation.status !== 'conflict' && operation.status !== 'blocked') continue;
+					if (operation.operationType !== operationType) continue;
+					const existing = operation.payload as { blockId?: string } | undefined;
+					if (existing?.blockId === block.id) {
+						await syncCoordinator().cancelOperation(operation.operationId);
+					}
 				}
-				notice = 'Block removed.';
-			} else {
-				const { value, etag } = await api.move(block.id, position, current.etag);
-				if (etag) client.setQueryData(key, { ...value, etag });
-				else await blocks.refetch();
-				notice = `Block moved to position ${position + 1}.`;
 			}
+			const payload = isMove ? { blockId: block.id, position } : { blockId: block.id };
+			const ack = await submitBlockOperation({
+				operationType,
+				payload,
+				localPayload: { blockId: block.id, position },
+				baseVersion: current.etag,
+				idempotencyKey: null
+			});
+			if (ack) applyAckToQuery(ack);
+			notice = isMove ? `Block moved to position ${(position ?? 0) + 1}.` : 'Block removed.';
 		} catch (error) {
-			await showFailure(error, 'The block order could not be changed. Try again.');
+			if (error instanceof DocumentApiError) {
+				await showFailure(
+					error,
+					isMove
+						? 'The block order could not be changed. Try again.'
+						: 'The block could not be removed. Try again.'
+				);
+			} else if (error instanceof SyncStorageError) {
+				operationError = error.message;
+			} else {
+				operationError = isMove
+					? 'The block order could not be changed. Try again.'
+					: 'The block could not be removed. Try again.';
+			}
 		} finally {
 			busy = false;
 		}
@@ -241,9 +551,35 @@
 	async function discard() {
 		busy = true;
 		try {
-			if (draft?.createKey) await blocks.refetch();
+			await autosaveWrites;
+			const currentDraft = draft;
+			const hadCreateKey = Boolean(currentDraft?.createKey);
+			if (syncKey && currentDraft) {
+				for (const operation of syncCoordinator().getOperationsForResource(syncKey)) {
+					if (currentDraft.blockId) {
+						const payload = operation.payload as { blockId?: string } | undefined;
+						if (
+							payload?.blockId === currentDraft.blockId &&
+							(operation.operationType === 'update' ||
+								operation.operationType === 'move' ||
+								operation.operationType === 'remove')
+						) {
+							await syncCoordinator().cancelOperation(operation.operationId);
+						}
+					} else if (currentDraft.createKey) {
+						if (
+							operation.operationType === 'create' &&
+							operation.idempotencyKey === currentDraft.createKey
+						) {
+							await syncCoordinator().cancelOperation(operation.operationId);
+						}
+					}
+				}
+			}
+			if (hadCreateKey) await blocks.refetch();
 			await clearDraft();
 			operationError = '';
+			fieldErrors = {};
 			notice = 'Local draft discarded.';
 		} finally {
 			busy = false;
@@ -283,7 +619,11 @@
 			onchange={changeData}
 		/>
 		<p role="status" class="text-xs text-muted-foreground">
-			{value.createKey && !busy ? 'Retry to confirm whether this draft was saved.' : 'Local draft'}
+			{value.createKey && !busy
+				? 'Retry to confirm whether this draft was saved.'
+				: value.blockId && acknowledgedDraft === stableStringify(value.input.data)
+					? 'Saved'
+					: 'Local draft'}
 		</p>
 		<div class="flex flex-wrap items-center gap-2">
 			{#if conflict && !value.createKey}
@@ -321,9 +661,23 @@
 	</div>
 {/snippet}
 
-<section aria-label="Document content" class="space-y-3 border-t border-border pt-4">
+<section
+	aria-label="Document content"
+	class="space-y-3 border-t border-border pt-4"
+	onfocusout={flushAutosave}
+>
 	<div class="flex flex-wrap items-center justify-between gap-2">
-		<h2 class="text-sm font-semibold">Content blocks</h2>
+		<div class="flex flex-wrap items-center gap-2">
+			<h2 class="text-sm font-semibold">Content blocks</h2>
+			{#if accountId && worldId && documentId}
+				<SyncStatusIndicator
+					{accountId}
+					{worldId}
+					resourceType={DOCUMENT_BLOCKS_RESOURCE_TYPE}
+					resourceId={documentId}
+				/>
+			{/if}
+		</div>
 		{#if canWrite && blocks.data}
 			<div class="flex flex-wrap gap-2">
 				{#each blockTypes as type (type)}

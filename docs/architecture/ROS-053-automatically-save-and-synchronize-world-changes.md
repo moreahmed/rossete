@@ -2,7 +2,26 @@
 
 ## Status
 
-Proposed — implementation-ready cross-cutting design, grounded in the supplied ROS-053 acceptance criteria and the repository SRS. ClickUp backlog reconciliation is pending because the ClickUp MCP daily limit was reached.
+Implemented for existing REST-backed World settings/preferences, Cards, document hierarchy operations, and supported document block editors. ClickUp backlog reconciliation remains pending; ROS-042 collaboration and future specialized resource adapters retain their own delivery scope.
+
+### Implementation notes
+
+- `client/src/lib/sync/` provides the Dexie draft/operation transaction, typed domain adapters, resource ordering, debounce/max-wait, retries, conflict recovery, and account/World isolation.
+- Valid edits to existing Cards, World metadata/preferences, and supported existing content blocks save automatically. Explicit create/insert, hierarchy actions, reset, archive/delete, and restore retain their existing user intent controls and use the same durable queue where integrated. Incomplete form input remains a local recovery draft.
+- World metadata and preferences share a server version, so their edits use one World resource queue. Only never-attempted local successors based on their own acknowledged predecessor advance to its new version; independently stale versions still require conflict recovery.
+- Queue acknowledgement, canonical create identity, and successor version changes commit in one IndexedDB transaction. Storage failures retain recovery data and surface an accessible error.
+- Clean Card reads refresh on focus, reconnect, and foreground polling. Document block queries revalidate through TanStack Query with the same lifecycle triggers. An active block draft remains intact when its remote collection changes.
+- Card form recovery keys include the authenticated account. Existing unscoped legacy records remain on the device and are not automatically attributed to a different account.
+
+Run verification from `client/`:
+
+```sh
+npm run check
+npx playwright test --config playwright.sync.config.ts
+npx playwright test --config playwright.sync-browser.config.ts --grep "autosave|pending changes|local persistence|offline-card"
+```
+
+The sync browser configuration uses a localhost authentication fixture and browser-intercepted domain responses; it never starts the database-backed Go application. Run backend unit tests separately from `server/` using `go test -count=1 ./...`. Live database/migration verification requires an explicitly approved test database.
 
 ## Source and traceability
 

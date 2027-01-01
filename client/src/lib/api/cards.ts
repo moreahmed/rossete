@@ -314,6 +314,16 @@ function readFieldErrors(value: unknown): FieldError[] {
 	});
 }
 
+function parseRetryAfter(headers: Headers): number | null {
+	const raw = headers.get('retry-after');
+	if (!raw) return null;
+	const seconds = Number(raw);
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+	const date = Date.parse(raw);
+	if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+	return null;
+}
+
 function statusMessage(status: number): string | null {
 	switch (status) {
 		case 400:
@@ -420,7 +430,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 				statusMessage(response.status) ??
 				'The Card request could not be completed.',
 			readFieldErrors(errorPayload.fieldErrors),
-			typeof errorPayload.retryAfterSeconds === 'number' ? errorPayload.retryAfterSeconds : null,
+			typeof errorPayload.retryAfterSeconds === 'number'
+				? errorPayload.retryAfterSeconds
+				: parseRetryAfter(response.headers),
 			etag
 		);
 	}

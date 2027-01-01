@@ -4,6 +4,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { listWorlds, WorldApiError, type World } from '#lib/api/worlds.ts';
+	import { syncCoordinator } from '#lib/sync/index.ts';
 	import { WORLDS_CHANGED_EVENT } from '#lib/worlds/events.ts';
 
 	let worlds = $state<World[]>([]);
@@ -51,25 +52,44 @@
 		void fetchWorlds();
 	}
 
-	function handleChange(event: Event) {
+	function refreshVisibleWorlds() {
+		if (navigator.onLine && !document.hidden) void fetchWorlds();
+	}
+
+	async function handleChange(event: Event) {
 		const select = event.currentTarget as HTMLSelectElement;
 		const id = select.value;
 		if (!id) return;
+		const previousWorldId = selectedId;
+		if (previousWorldId && previousWorldId !== id) {
+			// Best-effort flush of the previous World's queue before switching. Local durability is
+			// already committed, so a slow network never blocks the switch or moves work across Worlds.
+			await Promise.race([
+				syncCoordinator()
+					.flushWorld(previousWorldId, { force: false })
+					.catch(() => undefined),
+				new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 1200))
+			]);
+		}
 		void goto(resolve('/worlds/[worldId]', { worldId: id }));
 	}
 
 	onMount(() => {
+		const timer = window.setInterval(refreshVisibleWorlds, 30_000);
 		if (typeof window !== 'undefined') {
 			window.addEventListener(WORLDS_CHANGED_EVENT, refreshOnChange);
 		}
 		void fetchWorlds();
 		return () => {
+			window.clearInterval(timer);
 			if (typeof window !== 'undefined') {
 				window.removeEventListener(WORLDS_CHANGED_EVENT, refreshOnChange);
 			}
 		};
 	});
 </script>
+
+<svelte:window onfocus={refreshVisibleWorlds} ononline={refreshVisibleWorlds} />
 
 <div class="rs-switcher">
 	<label class="sr-only" for="world-context-switcher">Active World</label>

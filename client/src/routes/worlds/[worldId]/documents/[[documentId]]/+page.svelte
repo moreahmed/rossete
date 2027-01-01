@@ -27,31 +27,36 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { PageProps } from './$types';
 	import {
-		archiveDocument,
-		createDocument,
 		DocumentApiError,
 		getDocument,
 		getDocumentTree,
 		listDocuments,
-		moveDocument,
-		restoreDocument,
-		updateDocument,
 		type DocumentKind
 	} from '#lib/api/documents.ts';
 	import { generateUuid } from '#lib/api/cards.ts';
 	import DocumentOperationDialog from '#lib/components/DocumentOperationDialog.svelte';
 	import DocumentSidebar from '#lib/components/DocumentSidebar.svelte';
+	import SyncStatusIndicator from '#lib/components/sync/SyncStatusIndicator.svelte';
 	import {
 		documentRows,
 		invalidMoveParents,
 		type DocumentAction,
 		type DocumentDraft
 	} from '#lib/documents/hierarchy.ts';
+	import {
+		DOCUMENT_RESOURCE_TYPE,
+		SyncStorageError,
+		operationToDocumentApiError,
+		resourceKey as makeResourceKey,
+		syncCoordinator,
+		type AckEvent
+	} from '#lib/sync/index.ts';
 	import { formatWorldTimestamp } from '#lib/worlds/form.ts';
 
 	let { data }: PageProps = $props();
 	let worldId = $derived(page.params.worldId ?? '');
 	let documentId = $derived(page.params.documentId ?? '');
+	let accountId = $derived(data.session.account?.id ?? '');
 	let archiveView = $derived(page.url.searchParams.get('view') === 'archived');
 	let scope = $derived(JSON.stringify([data.session.account?.id, worldId]));
 	let loadedScope = '';
@@ -126,6 +131,47 @@
 		return error instanceof DocumentApiError
 			? error.message
 			: 'An unexpected error occurred. Try again.';
+	}
+
+	function createTempResourceId(key: string): string {
+		return `pending:${key}`;
+	}
+
+	function nodeSyncKeyFor(id: string): string {
+		return accountId && worldId
+			? makeResourceKey(accountId, worldId, DOCUMENT_RESOURCE_TYPE, id)
+			: '';
+	}
+
+	function tempCreateSyncKeyFor(key: string): string {
+		return nodeSyncKeyFor(createTempResourceId(key));
+	}
+
+	function emptyDocumentCapabilities(): DocumentResult<DocumentNode>['capabilities'] {
+		return {
+			create: false,
+			viewArchive: false,
+			createChild: false,
+			update: false,
+			archive: false,
+			restore: false
+		};
+	}
+
+	function resultFromDocumentAck(
+		ack: AckEvent | undefined,
+		action: DocumentAction,
+		source: DocumentResult<DocumentNode> | null
+	): DocumentResult<DocumentNode> | undefined {
+		if (action === 'archive') return undefined;
+		const canonical = ack?.ack.canonicalPayload as DocumentNode | undefined;
+		if (!canonical) return undefined;
+		return {
+			value: canonical,
+			etag: ack?.ack.serverVersion ?? `"${canonical.version}"`,
+			capabilities:
+				action === 'create' || !source ? emptyDocumentCapabilities() : { ...source.capabilities }
+		};
 	}
 
 	function expandAncestors(id: string) {
@@ -324,6 +370,14 @@
 			if (key !== scope) return;
 			target = latest;
 			selection = latest;
+			const targetSyncKey = nodeSyncKeyFor(latest.value.id);
+			if (targetSyncKey) {
+				for (const operation of syncCoordinator().getOperationsForResource(targetSyncKey)) {
+					if (operation.status === 'conflict') {
+						await syncCoordinator().cancelOperation(operation.operationId);
+					}
+				}
+			}
 			await loadTree();
 			if (key !== scope || !draft) return;
 			if (draft.action === 'reorder') {
@@ -370,6 +424,44 @@
 		operationError = [errorText(error), ...other].join(' ');
 	}
 
+	async function finishDocumentAction(
+		id: string,
+		key: string,
+		action: DocumentAction,
+		kind: DocumentKind,
+		result: DocumentResult<DocumentNode> | undefined
+	) {
+		snapshots.delete(key);
+		if (key !== scope) return;
+		draft = null;
+		if (result) {
+			selection = result;
+			remember(key).nodes.set(result.value.id, result);
+		}
+		archiveLoaded = false;
+		notice = {
+			create: `${kind === 'folder' ? 'Folder' : 'Document'} created.`,
+			rename: 'Name updated.',
+			reorder: 'Order updated.',
+			move: 'Location updated.',
+			archive: 'Item archived.',
+			restore: 'Item restored.'
+		}[action];
+		await loadTree();
+		if (key !== scope) return;
+		if (result?.value.parentId) expanded.add(result.value.parentId);
+		if (action === 'archive') {
+			await goto(resolve('/worlds/[worldId]/documents/[[documentId]]', { worldId: id }));
+		} else if (result && (action === 'create' || action === 'restore')) {
+			await goto(
+				resolve('/worlds/[worldId]/documents/[[documentId]]', {
+					worldId: id,
+					documentId: result.value.id
+				})
+			);
+		}
+	}
+
 	async function submit(event?: SubmitEvent) {
 		event?.preventDefault();
 		if (!draft || busy || conflict || !actionAllowed(draft.action, target)) return;
@@ -388,79 +480,104 @@
 		const id = worldId;
 		const key = scope;
 		const selected = target;
+		if (!accountId) {
+			operationError = 'Sign in again to save document changes.';
+			return;
+		}
 		busy = true;
 		try {
-			let result: DocumentResult<DocumentNode> | undefined;
+			let syncResourceKey = '';
+			let operationId = '';
 			if (action === 'create') {
 				const input = { kind, name: trimmed, parentId: parentId || null };
 				const payload = JSON.stringify(input);
-				if (submittedCreate && submittedCreate !== payload) idempotencyKey = generateUuid();
+				if (submittedCreate && submittedCreate !== payload) {
+					const oldKey = idempotencyKey;
+					idempotencyKey = generateUuid();
+					const oldSyncKey = tempCreateSyncKeyFor(oldKey);
+					if (oldSyncKey) await syncCoordinator().discardLocalDraft(oldSyncKey);
+				}
+				if (!idempotencyKey) idempotencyKey = generateUuid();
 				submittedCreate = payload;
-				result = await createDocument(id, input, idempotencyKey);
+				const tempId = createTempResourceId(idempotencyKey);
+				syncResourceKey = nodeSyncKeyFor(tempId);
+				const queued = await syncCoordinator().queueLocalChange({
+					accountId,
+					worldId: id,
+					resourceType: DOCUMENT_RESOURCE_TYPE,
+					resourceId: tempId,
+					operationType: 'create',
+					payload: { input },
+					localPayload: { action, draft: { ...draft }, input },
+					baseVersion: null,
+					idempotencyKey,
+					autoFlush: false,
+					retryConflict: true
+				});
+				operationId = queued.operation.operationId;
 			} else if (selected?.etag) {
 				const targetId = selected.value.id;
+				syncResourceKey = nodeSyncKeyFor(targetId);
+				let operationType = '';
+				let payload: unknown = {};
 				switch (action) {
 					case 'rename':
-						result = await updateDocument(id, targetId, { name: trimmed }, selected.etag);
+						operationType = 'update';
+						payload = { name: trimmed };
 						break;
 					case 'reorder':
-						result = await updateDocument(
-							id,
-							targetId,
-							{ position: Number(position) },
-							selected.etag
-						);
+						operationType = 'update';
+						payload = { position: Number(position) };
 						break;
 					case 'move':
-						result = await moveDocument(
-							id,
-							targetId,
-							{
-								parentId: parentId || null,
-								position: position ? Number(position) : undefined
-							},
-							selected.etag
-						);
+						operationType = 'move';
+						payload = {
+							parentId: parentId || null,
+							...(position ? { position: Number(position) } : {})
+						};
 						break;
 					case 'archive':
-						await archiveDocument(id, targetId, selected.etag);
+						operationType = 'archive';
 						break;
 					case 'restore':
-						result = await restoreDocument(id, targetId, restoreAsRoot, selected.etag);
+						operationType = 'restore';
+						payload = { restoreAsRoot };
 						break;
 				}
+				if (!operationType) return;
+				const queued = await syncCoordinator().queueLocalChange({
+					accountId,
+					worldId: id,
+					resourceType: DOCUMENT_RESOURCE_TYPE,
+					resourceId: targetId,
+					operationType,
+					payload,
+					localPayload: { action, draft: { ...draft }, baseVersion: selected.etag },
+					baseVersion: selected.etag,
+					autoFlush: false,
+					retryConflict: true
+				});
+				operationId = queued.operation.operationId;
 			}
-			snapshots.delete(key);
+			if (!syncResourceKey) return;
+			await syncCoordinator().flushResource(syncResourceKey, {
+				force: true,
+				ignoreOffline: true
+			});
 			if (key !== scope) return;
-			draft = null;
-			if (result) {
-				selection = result;
-				remember(key).nodes.set(result.value.id, result);
+			const unresolved = syncCoordinator().getOperation(operationId);
+			if (unresolved) {
+				applyOperationError(operationToDocumentApiError(unresolved), action);
+				return;
 			}
-			archiveLoaded = false;
-			notice = {
-				create: `${kind === 'folder' ? 'Folder' : 'Document'} created.`,
-				rename: 'Name updated.',
-				reorder: 'Order updated.',
-				move: 'Location updated.',
-				archive: 'Item archived.',
-				restore: 'Item restored.'
-			}[action];
-			await loadTree();
-			if (key !== scope) return;
-			if (result?.value.parentId) expanded.add(result.value.parentId);
-			if (action === 'archive') {
-				await goto(resolve('/worlds/[worldId]/documents/[[documentId]]', { worldId: id }));
-			} else if (result && (action === 'create' || action === 'restore')) {
-				await goto(
-					resolve('/worlds/[worldId]/documents/[[documentId]]', {
-						worldId: id,
-						documentId: result.value.id
-					})
-				);
-			}
+			const ack = syncCoordinator().getLastAck(syncResourceKey);
+			const result = resultFromDocumentAck(ack, action, selected);
+			await finishDocumentAction(id, key, action, kind, result);
 		} catch (error) {
-			if (key === scope) applyOperationError(error, action);
+			if (key !== scope) return;
+			if (error instanceof DocumentApiError) applyOperationError(error, action);
+			else if (error instanceof SyncStorageError) operationError = error.message;
+			else operationError = errorText(error);
 		} finally {
 			if (key === scope) busy = false;
 		}
@@ -603,6 +720,15 @@
 						<h1 id="document-heading" class="text-xl font-semibold break-words text-foreground">
 							{node.name}
 						</h1>
+						{#if accountId && node.worldId === worldId}
+							<SyncStatusIndicator
+								{accountId}
+								{worldId}
+								resourceType={DOCUMENT_RESOURCE_TYPE}
+								resourceId={node.id}
+								class="mt-1"
+							/>
+						{/if}
 					</div>
 					{#if detailReady && selection?.etag}
 						<div class="flex flex-wrap gap-2">

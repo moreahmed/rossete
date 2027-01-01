@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount, tick } from 'svelte';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -12,8 +13,6 @@
 		getWorld,
 		getWorldPreferences,
 		resetWorldPreferences,
-		updateWorld,
-		updateWorldPreferences,
 		type World,
 		type WorldPreferences
 	} from '#lib/api/worlds.ts';
@@ -28,10 +27,7 @@
 		type WorldFormValues
 	} from '#lib/worlds/form.ts';
 	import { appearancePreviewStyle, normalizeAccentColor } from '#lib/worlds/appearance.ts';
-	import {
-		dispatchWorldPreferencesChanged,
-		dispatchWorldsChanged
-	} from '#lib/worlds/events.ts';
+	import { dispatchWorldPreferencesChanged, dispatchWorldsChanged } from '#lib/worlds/events.ts';
 	import {
 		buildPreferencesPatch,
 		defaultPreferencesForm,
@@ -43,6 +39,15 @@
 		validatePreferencesForm,
 		type PreferencesFormValues
 	} from '#lib/worlds/preferences.ts';
+	import SyncStatusIndicator from '#lib/components/sync/SyncStatusIndicator.svelte';
+	import {
+		resourceKey as makeResourceKey,
+		SyncStorageError,
+		syncCoordinator,
+		WORLD_RESOURCE_TYPE,
+		type AckEvent,
+		type PendingOperationRow
+	} from '#lib/sync/index.ts';
 
 	let { data }: PageProps = $props();
 
@@ -99,10 +104,15 @@
 	let resetPreferencesConflict = $state(false);
 
 	let worldId = $derived(page.params.worldId ?? '');
+	let settingsAccountId = $derived(data.session.account?.id ?? '');
+	let worldSyncKey = $derived(
+		world && settingsAccountId
+			? makeResourceKey(settingsAccountId, world.id, WORLD_RESOURCE_TYPE, world.id)
+			: ''
+	);
 	let isOwnerOrAdmin = $derived(
 		Boolean(
-			world &&
-				(data.session.isSuperAdmin || data.session.account?.id === world.ownerAccountId)
+			world && (data.session.isSuperAdmin || data.session.account?.id === world.ownerAccountId)
 		)
 	);
 	let canDelete = $derived(isOwnerOrAdmin);
@@ -110,9 +120,9 @@
 	let canManagePreferences = $derived(
 		Boolean(
 			world &&
-				world.status === 'active' &&
-				!preferencesPermissionDenied &&
-				(preferencesCanUpdate ?? isOwnerOrAdmin)
+			world.status === 'active' &&
+			!preferencesPermissionDenied &&
+			(preferencesCanUpdate ?? isOwnerOrAdmin)
 		)
 	);
 	let preferencesDirty = $derived(
@@ -126,7 +136,237 @@
 	let previewAppearanceStyle = $derived(appearancePreviewStyle(previewAppearance));
 	let savedAccentColor = $derived(normalizeAccentColor(preferences?.appearance.accentColor));
 
+	// Retain incomplete input separately from replayable operations. Invalid drafts
+	// must survive reload without being submitted by reconnect or navigation flushes.
+	type SettingsDraftKind = 'metadata' | 'preferences';
+	let localWrites: Promise<void> = Promise.resolve();
+	const scheduledDraftSnapshots: Record<string, string | undefined> = {};
+	function settingsDraftKey(id: string, kind: SettingsDraftKind) {
+		return makeResourceKey(settingsAccountId, id, 'world-settings-draft', kind);
+	}
+
+	async function restoreSettingsDraft(id: string, kind: SettingsDraftKind) {
+		if (!settingsAccountId) return;
+		let row;
+		try {
+			row = await syncCoordinator().store.getResource(settingsDraftKey(id, kind));
+		} catch {
+			if (kind === 'metadata')
+				saveGeneralError =
+					'Local settings drafts could not be loaded. Keep this page open while editing.';
+			else
+				preferencesGeneralError =
+					'Local preference drafts could not be loaded. Keep this page open while editing.';
+			return;
+		}
+		if (!row || row.accountId !== settingsAccountId || world?.id !== id) return;
+		// A replay can finish before this route mounts. Do not restore its captured
+		// version after the saved server values already match the recovery copy.
+		const current = kind === 'metadata' ? worldToForm(world) : preferencesToForm(preferences);
+		if (JSON.stringify(row.localPayload) === JSON.stringify(current)) return;
+		if (kind === 'metadata') {
+			form = row.localPayload as WorldFormValues;
+			etag = row.baseVersion;
+		} else {
+			preferencesForm = row.localPayload as PreferencesFormValues;
+			preferencesEtag = row.baseVersion;
+		}
+	}
+
+	async function discardSettingsDraft(kind: SettingsDraftKind) {
+		await localWrites;
+		const type = kind === 'metadata' ? 'update' : 'preferences-update';
+		const pending = syncCoordinator()
+			.getOperationsForResource(worldSyncKey)
+			.filter((operation) => operation.operationType === type);
+		if (pending.some((operation) => operation.status === 'sending')) {
+			throw new SyncStorageError(
+				'Wait for the current save to finish before discarding this draft.'
+			);
+		}
+		for (const operation of pending) await syncCoordinator().cancelOperation(operation.operationId);
+		await syncCoordinator().store.deleteResource(settingsDraftKey(worldId, kind));
+		delete scheduledDraftSnapshots[settingsDraftKey(worldId, kind)];
+	}
+
+	async function queueSettingsDraft(kind: SettingsDraftKind) {
+		await tick();
+		if (!world || loading || !settingsAccountId || isDeleted) return;
+		if (kind === 'metadata' ? !isOwnerOrAdmin : !canManagePreferences || !preferences) return;
+		const id = world.id;
+		const account = settingsAccountId;
+		const worldValues = JSON.parse(JSON.stringify(form)) as WorldFormValues;
+		const preferenceValues = JSON.parse(JSON.stringify(preferencesForm)) as PreferencesFormValues;
+		const values = kind === 'metadata' ? worldValues : preferenceValues;
+		const baseVersion =
+			kind === 'metadata'
+				? etagForWorld(world, etag)
+				: etagForPreferences(preferences!, preferencesEtag);
+		const key = makeResourceKey(account, id, WORLD_RESOURCE_TYPE, id);
+		const draftKey = settingsDraftKey(id, kind);
+		const snapshot = JSON.stringify(values);
+		// Text controls emit both input and change. An unchanged blur must not
+		// append another mutation behind an edit of the other settings section.
+		if (scheduledDraftSnapshots[draftKey] === snapshot) return;
+		scheduledDraftSnapshots[draftKey] = snapshot;
+		const errors =
+			kind === 'metadata'
+				? validateWorldForm(worldValues)
+				: validatePreferencesForm(preferenceValues);
+		const changed =
+			kind === 'metadata'
+				? Object.keys(buildWorldPatch(worldValues, world)).length > 0
+				: Object.keys(buildPreferencesPatch(preferenceValues, preferences!)).length > 0;
+		const operationType = kind === 'metadata' ? 'update' : 'preferences-update';
+		// A complete editable snapshot also records a field reverted while an earlier
+		// request is in flight. The captured ETag still protects remote changes.
+		const patch =
+			kind === 'metadata'
+				? {
+						name: worldValues.name.trim(),
+						description: worldValues.description.trim() || null,
+						genre: worldValues.genre.trim() || null,
+						theme: {
+							colorMode: worldValues.colorMode || world.theme?.colorMode || 'system',
+							...(worldValues.accentColor.trim() || world.theme?.accentColor
+								? { accentColor: worldValues.accentColor.trim() || world.theme?.accentColor }
+								: {})
+						}
+					}
+				: preferencesDraftSnapshot(preferenceValues);
+		if (kind === 'metadata') {
+			saveErrors = errors;
+			saveSuccess = null;
+		} else {
+			preferencesErrors = errors;
+			preferencesSuccess = null;
+		}
+		localWrites = localWrites
+			.catch(() => undefined)
+			.then(async () => {
+				await syncCoordinator().store.putResource({
+					key: draftKey,
+					accountId: account,
+					worldId: id,
+					resourceType: 'world-settings-draft',
+					resourceId: kind,
+					localPayload: values,
+					baseVersion,
+					serverVersion: null,
+					localVersion: Date.now(),
+					updatedAt: new Date().toISOString(),
+					status: 'local_pending'
+				});
+				const pending = syncCoordinator()
+					.getOperationsForResource(key)
+					.some((operation) => operation.operationType === operationType);
+				if (Object.keys(errors).length || (!changed && !pending)) return;
+				await syncCoordinator().queueLocalChange({
+					accountId: account,
+					worldId: id,
+					resourceType: WORLD_RESOURCE_TYPE,
+					resourceId: id,
+					operationType,
+					payload: patch,
+					localPayload: { settingsDraftKind: kind, form: values },
+					baseVersion
+				});
+			})
+			.catch((error) => {
+				if (scheduledDraftSnapshots[draftKey] === snapshot)
+					delete scheduledDraftSnapshots[draftKey];
+				if (world?.id !== id || settingsAccountId !== account) return;
+				const message =
+					error instanceof SyncStorageError
+						? error.message
+						: 'Changes could not be saved on this device. Copy your draft before closing this page.';
+				if (kind === 'metadata') saveGeneralError = message;
+				else preferencesGeneralError = message;
+			});
+		await localWrites;
+	}
+
+	function acknowledgeSettings(event: AckEvent) {
+		if (
+			event.accountId !== settingsAccountId ||
+			event.worldId !== world?.id ||
+			event.resourceType !== WORLD_RESOURCE_TYPE ||
+			!event.ack.canonicalPayload
+		)
+			return;
+		const kind = event.operationType === 'preferences-update' ? 'preferences' : 'metadata';
+		if (event.operationType !== 'update' && event.operationType !== 'preferences-update') return;
+		if (kind === 'metadata') {
+			world = event.ack.canonicalPayload as World;
+			etag = event.ack.serverVersion;
+			if (preferences) {
+				preferences = { ...preferences, version: world.version };
+				preferencesEtag = event.ack.serverVersion;
+			}
+			saveGeneralError = null;
+			saveSuccess = 'World settings saved.';
+			dispatchWorldsChanged();
+		} else {
+			preferences = event.ack.canonicalPayload as WorldPreferences;
+			preferencesEtag = event.ack.serverVersion;
+			world = { ...world, version: preferences.version };
+			etag = event.ack.serverVersion;
+			preferencesGeneralError = null;
+			preferencesSuccess = 'World preferences saved.';
+			dispatchWorldPreferencesChanged({ worldId: world.id, preferences });
+		}
+		const local = event.localPayload as { settingsDraftKind?: SettingsDraftKind; form?: unknown };
+		const submittedForm = local?.settingsDraftKind ? local.form : event.localPayload;
+		const currentForm = kind === 'metadata' ? form : preferencesForm;
+		const draftKey = settingsDraftKey(event.worldId, kind);
+		const matches = JSON.stringify(submittedForm) === JSON.stringify(currentForm);
+		localWrites = localWrites
+			.catch(() => undefined)
+			.then(async () => {
+				if (matches) await syncCoordinator().store.deleteResource(draftKey);
+				else {
+					const draft = await syncCoordinator().store.getResource(draftKey);
+					if (draft)
+						await syncCoordinator().store.putResource({
+							...draft,
+							baseVersion: event.ack.serverVersion
+						});
+				}
+			})
+			.catch(() => {
+				if (kind === 'metadata')
+					saveGeneralError =
+						'The server saved your changes, but local recovery data could not be updated.';
+				else
+					preferencesGeneralError =
+						'The server saved your changes, but local recovery data could not be updated.';
+			});
+	}
+
+	onMount(() => {
+		const coordinator = syncCoordinator();
+		const unsubscribeAck = coordinator.onAcknowledged(acknowledgeSettings);
+		const unsubscribeStatus = coordinator.subscribe((snapshot) => {
+			const failed = snapshot.operations.find(
+				(operation) => operation.resourceKey === worldSyncKey && operation.lastErrorCode
+			);
+			if (!failed) return;
+			const error = pageErrorFromOperation(failed);
+			if (failed.operationType === 'preferences-update') {
+				const { mapped, unmapped } = mapPreferenceFieldErrors(error.fieldErrors);
+				preferencesErrors = mapped;
+				preferencesGeneralError = [errorText(error), ...unmapped].join(' ');
+				if (failed.status === 'conflict') preferencesConflictMessage = errorText(error);
+			} else applyWorldSaveError(error);
+		});
+		return () => {
+			unsubscribeAck();
+			unsubscribeStatus();
+		};
+	});
+
 	function errorText(error: unknown): string {
+		if (error instanceof SyncStorageError) return error.message;
 		if (error instanceof WorldApiError) {
 			if (error.status === 0) return error.message;
 			if (error.retryAfterSeconds !== null) {
@@ -227,6 +467,11 @@
 			preferencesCanUpdate = result.canUpdate;
 			preferencesForm = preferencesToForm(loadedPreferences);
 			clearPreferencesMessages();
+			await restoreSettingsDraft(id, 'preferences');
+			await restoreSettingsDraft(id, 'metadata');
+			if (seq !== preferencesRequestSeq) return;
+			preferencesErrors = validatePreferencesForm(preferencesForm);
+			saveErrors = validateWorldForm(form);
 			dispatchWorldPreferencesChanged({ worldId: id, preferences: loadedPreferences });
 		} catch (error) {
 			if (seq !== preferencesRequestSeq) return;
@@ -237,7 +482,12 @@
 			preferencesCanUpdate = null;
 			preferencesPermissionDenied = state.status === 403;
 		} finally {
-			if (seq === preferencesRequestSeq) preferencesLoading = false;
+			if (seq === preferencesRequestSeq) {
+				preferencesLoading = false;
+				if (preferences && isPreferencesDirty(preferencesForm, preferences)) {
+					void queueSettingsDraft('preferences');
+				}
+			}
 		}
 	}
 
@@ -262,6 +512,9 @@
 			deleteOpen = false;
 			deleteError = null;
 			deleteConflict = false;
+			await restoreSettingsDraft(id, 'metadata');
+			if (seq !== requestSeq) return;
+			saveErrors = validateWorldForm(form);
 			if (result.world.status === 'active') {
 				void loadPreferences(id);
 			}
@@ -273,7 +526,12 @@
 				world = null;
 			}
 		} finally {
-			if (seq === requestSeq) loading = false;
+			if (seq === requestSeq) {
+				loading = false;
+				if (world && Object.keys(buildWorldPatch(form, world)).length > 0) {
+					void queueSettingsDraft('metadata');
+				}
+			}
 		}
 	}
 
@@ -283,6 +541,11 @@
 		loadedId = id;
 		void loadWorld(id);
 	});
+
+	async function flushSettings() {
+		await localWrites;
+		if (worldSyncKey) await syncCoordinator().flushResource(worldSyncKey);
+	}
 
 	async function saveSettings(event: SubmitEvent) {
 		event.preventDefault();
@@ -308,13 +571,42 @@
 
 		saving = true;
 		try {
-			const result = await updateWorld(world.id, patch, etagForWorld(world, etag));
-			world = result.world;
-			etag = result.etag;
-			form = worldToForm(result.world);
-			if (preferences && preferences.worldId === result.world.id) {
-				preferences = { ...preferences, version: result.world.version };
-				preferencesEtag = result.etag ?? etagForWorld(result.world);
+			if (!settingsAccountId || !worldSyncKey) {
+				throw new SyncStorageError('Sign in again to save World settings.');
+			}
+			await localWrites;
+			const baseVersion = etagForWorld(world, etag);
+			const { operation } = await syncCoordinator().queueLocalChange({
+				accountId: settingsAccountId,
+				worldId: world.id,
+				resourceType: WORLD_RESOURCE_TYPE,
+				resourceId: world.id,
+				operationType: 'update',
+				payload: patch,
+				localPayload: JSON.parse(JSON.stringify(form)),
+				baseVersion,
+				autoFlush: false,
+				retryConflict: true
+			});
+			await syncCoordinator().flushResource(worldSyncKey, { force: true });
+			const unresolved = syncCoordinator().getOperation(operation.operationId);
+			if (unresolved) {
+				applyWorldSaveError(pageErrorFromOperation(unresolved));
+				return;
+			}
+			const ack = syncCoordinator().getLastAck(worldSyncKey);
+			const acknowledgedWorld =
+				ack?.ack.canonicalPayload && typeof ack.ack.canonicalPayload === 'object'
+					? (ack.ack.canonicalPayload as World)
+					: null;
+			if (acknowledgedWorld) {
+				world = acknowledgedWorld;
+				etag = ack?.ack.serverVersion ?? etagForWorld(acknowledgedWorld);
+				form = worldToForm(acknowledgedWorld);
+				if (preferences && preferences.worldId === acknowledgedWorld.id) {
+					preferences = { ...preferences, version: acknowledgedWorld.version };
+					preferencesEtag = ack?.ack.serverVersion ?? etagForWorld(acknowledgedWorld);
+				}
 			}
 			saveErrors = {};
 			saveGeneralError = null;
@@ -326,32 +618,52 @@
 			dispatchWorldsChanged();
 		} catch (error) {
 			if (error instanceof WorldApiError) {
-				const { mapped, unmapped } = mapWorldFieldErrors(error.fieldErrors);
-				saveErrors = mapped;
-				const isConflict =
-					error.status === 409 ||
-					error.status === 412 ||
-					error.status === 428 ||
-					error.code === 'stale_version' ||
-					error.code === 'version_conflict';
-				if (isConflict) {
-					conflictMessage = errorText(error);
-					if (unmapped.length > 0) saveGeneralError = unmapped.join(' ');
-				} else if (
-					Object.keys(mapped).length === 0 ||
-					unmapped.length > 0 ||
-					error.status === 0 ||
-					error.status === 401 ||
-					error.status === 403 ||
-					error.status === 503
-				) {
-					saveGeneralError = [errorText(error), ...unmapped].join(' ');
-				}
+				applyWorldSaveError(error);
+			} else if (error instanceof SyncStorageError) {
+				saveGeneralError = error.message;
 			} else {
 				saveGeneralError = 'An unexpected error occurred. Try again.';
 			}
 		} finally {
 			saving = false;
+		}
+	}
+
+	function pageErrorFromOperation(operation: PendingOperationRow): WorldApiError {
+		const status = typeof operation.lastErrorStatus === 'number' ? operation.lastErrorStatus : 503;
+		const fieldErrors = Object.entries(operation.lastFieldErrors ?? {}).flatMap(
+			([field, messages]) => messages.map((message) => ({ field, message }))
+		);
+		return new WorldApiError(
+			status,
+			operation.lastErrorCode ?? 'dependency_unavailable',
+			operation.lastErrorMessage ?? 'The World change could not be saved. Try again.',
+			fieldErrors,
+			operation.lastRetryAfterSeconds ?? null
+		);
+	}
+
+	function applyWorldSaveError(error: WorldApiError) {
+		const { mapped, unmapped } = mapWorldFieldErrors(error.fieldErrors);
+		saveErrors = mapped;
+		const isConflict =
+			error.status === 409 ||
+			error.status === 412 ||
+			error.status === 428 ||
+			error.code === 'stale_version' ||
+			error.code === 'version_conflict';
+		if (isConflict) {
+			conflictMessage = errorText(error);
+			if (unmapped.length > 0) saveGeneralError = unmapped.join(' ');
+		} else if (
+			Object.keys(mapped).length === 0 ||
+			unmapped.length > 0 ||
+			error.status === 0 ||
+			error.status === 401 ||
+			error.status === 403 ||
+			error.status === 503
+		) {
+			saveGeneralError = [errorText(error), ...unmapped].join(' ');
 		}
 	}
 
@@ -364,8 +676,9 @@
 			world = result.world;
 			etag = result.etag;
 			form = worldToForm(result.world);
-			if (result.world.status === 'active') {
-				await loadPreferences(result.world.id);
+			if (preferences) {
+				preferences = { ...preferences, version: result.world.version };
+				preferencesEtag = result.etag;
 			}
 			saveErrors = {};
 			saveGeneralError = null;
@@ -374,6 +687,7 @@
 			saveSuccess = 'Latest World version loaded. Review your settings and save again.';
 			draftCopied = false;
 			draftCopyError = null;
+			await discardSettingsDraft('metadata');
 			dispatchWorldsChanged();
 		} catch (error) {
 			conflictReloadError = errorText(error);
@@ -382,7 +696,7 @@
 		}
 	}
 
-	function resetChanges() {
+	async function resetChanges() {
 		if (!world || saving) return;
 		form = worldToForm(world);
 		saveErrors = {};
@@ -391,6 +705,12 @@
 		conflictReloadError = null;
 		draftCopied = false;
 		draftCopyError = null;
+		try {
+			await discardSettingsDraft('metadata');
+		} catch {
+			saveGeneralError = 'The local draft could not be discarded. Try again.';
+			return;
+		}
 		saveSuccess = 'Unsaved changes discarded.';
 	}
 
@@ -435,11 +755,34 @@
 
 		preferencesSaving = true;
 		try {
-			const result = await updateWorldPreferences(
-				world.id,
-				patch,
-				etagForPreferences(preferences, preferencesEtag)
-			);
+			await localWrites;
+			const { operation } = await syncCoordinator().queueLocalChange({
+				accountId: settingsAccountId,
+				worldId: world.id,
+				resourceType: WORLD_RESOURCE_TYPE,
+				resourceId: world.id,
+				operationType: 'preferences-update',
+				payload: patch,
+				localPayload: {
+					settingsDraftKind: 'preferences',
+					form: JSON.parse(JSON.stringify(preferencesForm)) as PreferencesFormValues
+				},
+				baseVersion: etagForPreferences(preferences, preferencesEtag),
+				retryConflict: true
+			});
+			await syncCoordinator().flushResource(worldSyncKey, { force: true });
+			const unresolved = syncCoordinator().getOperation(operation.operationId);
+			if (unresolved) throw pageErrorFromOperation(unresolved);
+			const acknowledged = syncCoordinator().getLastAck(worldSyncKey);
+			const result = {
+				preferences: acknowledged?.ack.canonicalPayload as WorldPreferences,
+				etag: acknowledged?.ack.serverVersion ?? null,
+				canUpdate: null as boolean | null
+			};
+			if (!result.preferences)
+				throw new SyncStorageError(
+					'No saved preferences were returned. Your local draft is preserved.'
+				);
 			const updated = result.preferences;
 			preferences = updated;
 			preferencesEtag = result.etag;
@@ -483,7 +826,10 @@
 					preferencesGeneralError = [errorText(error), ...unmapped].join(' ');
 				}
 			} else {
-				preferencesGeneralError = 'An unexpected error occurred. Try again.';
+				preferencesGeneralError =
+					error instanceof SyncStorageError
+						? error.message
+						: 'An unexpected error occurred. Try again.';
 			}
 		} finally {
 			preferencesSaving = false;
@@ -506,6 +852,7 @@
 			preferencesConflictReloadError = null;
 			preferencesDraftCopied = false;
 			preferencesDraftCopyError = null;
+			await discardSettingsDraft('preferences');
 			preferencesSuccess = 'Latest preferences loaded. Review your preferences and save again.';
 			world = { ...world, version: result.preferences.version };
 			etag = result.etag ?? etagForPreferences(result.preferences);
@@ -517,7 +864,7 @@
 		}
 	}
 
-	function discardPreferencesDraft() {
+	async function discardPreferencesDraft() {
 		if (!preferences || preferencesSaving || preferencesResetting) return;
 		preferencesForm = preferencesToForm(preferences);
 		preferencesErrors = {};
@@ -526,6 +873,12 @@
 		preferencesConflictReloadError = null;
 		preferencesDraftCopied = false;
 		preferencesDraftCopyError = null;
+		try {
+			await discardSettingsDraft('preferences');
+		} catch {
+			preferencesGeneralError = 'The local preference draft could not be discarded. Try again.';
+			return;
+		}
 		preferencesSuccess = 'Unsaved preference changes discarded.';
 	}
 
@@ -567,11 +920,18 @@
 		resetPreferencesError = null;
 		resetPreferencesConflict = false;
 		try {
+			await flushSettings();
+			if (syncCoordinator().getOperationsForResource(worldSyncKey).length > 0) {
+				throw new SyncStorageError(
+					'Resolve pending settings changes before resetting preferences. Your draft is preserved.'
+				);
+			}
 			const previousVersion = preferences.version;
 			const result = await resetWorldPreferences(
 				world.id,
 				etagForPreferences(preferences, preferencesEtag)
 			);
+			await discardSettingsDraft('preferences');
 			resetPreferencesOpen = false;
 			resetPreferencesError = null;
 			resetPreferencesConflict = false;
@@ -651,6 +1011,12 @@
 		deleteError = null;
 		deleteConflict = false;
 		try {
+			await flushSettings();
+			if (syncCoordinator().getOperationsForResource(worldSyncKey).length > 0) {
+				throw new SyncStorageError(
+					'Resolve pending settings changes before deleting this World. Your draft is preserved.'
+				);
+			}
 			await deleteWorld(world.id, etagForWorld(world, etag));
 			deleteOpen = false;
 			dispatchWorldsChanged();
@@ -858,7 +1224,14 @@
 			</div>
 		{/if}
 
-		<form class="rs-panel space-y-5 p-5" novalidate onsubmit={saveSettings}>
+		<form
+			class="rs-panel space-y-5 p-5"
+			novalidate
+			onsubmit={saveSettings}
+			oninput={() => void queueSettingsDraft('metadata')}
+			onchange={() => void queueSettingsDraft('metadata')}
+			onfocusout={() => void flushSettings()}
+		>
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<h2 class="text-base font-semibold text-foreground">Metadata and theme</h2>
 				<p class="text-xs text-muted-foreground">
@@ -1038,6 +1411,15 @@
 						class="inline-flex min-h-9 items-center justify-center rounded-md bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
 						disabled={saving || reloadingLatest || isDeleted}
 					>
+						{#if settingsAccountId && worldSyncKey && Object.keys(saveErrors).length === 0}
+							<SyncStatusIndicator
+								accountId={settingsAccountId}
+								worldId={world.id}
+								resourceType={WORLD_RESOURCE_TYPE}
+								resourceId={world.id}
+								class="mr-2 inline-block"
+							/>
+						{/if}
 						{saving ? 'Saving…' : 'Save changes'}
 					</button>
 				</div>
@@ -1052,8 +1434,8 @@
 					</h2>
 					<p class="mt-1 text-sm leading-6 text-muted-foreground">
 						Configure World-level AI behavior gates and workspace appearance for
-						<span class="font-medium text-foreground">{world.name}</span>. Preferences are shared
-						by active members of this World and remain separate from World metadata.
+						<span class="font-medium text-foreground">{world.name}</span>. Preferences are shared by
+						active members of this World and remain separate from World metadata.
 					</p>
 				</div>
 				{#if preferences}
@@ -1240,7 +1622,26 @@
 				</div>
 
 				{#if canManagePreferences}
-					<form class="space-y-5" novalidate onsubmit={savePreferences}>
+					<form
+						class="space-y-5"
+						novalidate
+						onsubmit={savePreferences}
+						oninput={() => void queueSettingsDraft('preferences')}
+						onchange={() => void queueSettingsDraft('preferences')}
+						onfocusout={() => void flushSettings()}
+					>
+						{#if Object.keys(preferencesErrors).length === 0}
+							<SyncStatusIndicator
+								accountId={settingsAccountId}
+								worldId={world.id}
+								resourceType={WORLD_RESOURCE_TYPE}
+								resourceId={world.id}
+							/>
+						{:else}
+							<p role="status" class="text-xs text-muted-foreground">
+								Correct highlighted fields to sync this draft.
+							</p>
+						{/if}
 						<fieldset class="space-y-3 rounded-md border border-border p-3">
 							<legend class="px-1 text-xs font-medium text-muted-foreground">Appearance</legend>
 							{#if preferencesErrors.appearance}
@@ -1248,10 +1649,7 @@
 							{/if}
 							<div class="grid gap-4 lg:grid-cols-2">
 								<div>
-									<p
-										id="preferences-theme-label"
-										class="text-xs font-medium text-muted-foreground"
-									>
+									<p id="preferences-theme-label" class="text-xs font-medium text-muted-foreground">
 										Theme mode
 									</p>
 									<div
@@ -1265,7 +1663,9 @@
 										{#each [{ value: 'light', title: 'Light', description: 'Bright surfaces' }, { value: 'dark', title: 'Dark', description: 'Low-light surfaces' }, { value: 'system', title: 'System', description: 'Follow device' }] as option (option.value)}
 											<label
 												class="rs-theme-option"
-												data-selected={preferencesForm.colorMode === option.value ? 'true' : 'false'}
+												data-selected={preferencesForm.colorMode === option.value
+													? 'true'
+													: 'false'}
 											>
 												<input
 													type="radio"
@@ -1288,10 +1688,7 @@
 											{preferencesErrors.colorMode}
 										</p>
 									{:else}
-										<p
-											id="preferences-colorMode-hint"
-											class="mt-1 text-xs text-muted-foreground"
-										>
+										<p id="preferences-colorMode-hint" class="mt-1 text-xs text-muted-foreground">
 											System follows your device's light or dark setting.
 										</p>
 									{/if}
@@ -1320,9 +1717,7 @@
 										/>
 										<span
 											class="rs-accent-swatch"
-											data-has-accent={/^#[0-9A-Fa-f]{6}$/.test(
-												preferencesForm.accentColor.trim()
-											)
+											data-has-accent={/^#[0-9A-Fa-f]{6}$/.test(preferencesForm.accentColor.trim())
 												? 'true'
 												: 'false'}
 											style={/^#[0-9A-Fa-f]{6}$/.test(preferencesForm.accentColor.trim())
@@ -1385,10 +1780,7 @@
 											Controls the contextual AI assistant entry point for this World.
 										</p>
 										{#if preferencesErrors.assistantEnabled}
-											<p
-												id="preferences-ai-assistant-error"
-												class="mt-1 text-xs text-danger"
-											>
+											<p id="preferences-ai-assistant-error" class="mt-1 text-xs text-danger">
 												{preferencesErrors.assistantEnabled}
 											</p>
 										{/if}
@@ -1461,10 +1853,7 @@
 											Enables automatic links for recognized existing Cards in future actions.
 										</p>
 										{#if preferencesErrors.autoLinkingEnabled}
-											<p
-												id="preferences-ai-auto-linking-error"
-												class="mt-1 text-xs text-danger"
-											>
+											<p id="preferences-ai-auto-linking-error" class="mt-1 text-xs text-danger">
 												{preferencesErrors.autoLinkingEnabled}
 											</p>
 										{/if}
@@ -1478,8 +1867,8 @@
 						>
 							<p class="max-w-md text-xs leading-5 text-muted-foreground">
 								Only World owners and World admins can save or reset preferences. The server
-								verifies your role on every request. Draft changes preview locally and apply to
-								the World shell only after a successful save.
+								verifies your role on every request. Draft changes preview locally and apply to the
+								World shell only after a successful save.
 							</p>
 							<div class="flex flex-wrap items-center gap-2">
 								<button

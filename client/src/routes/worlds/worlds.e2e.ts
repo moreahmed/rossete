@@ -392,7 +392,7 @@ test('ROS-010 edits mixed blocks, recovers drafts and preserves unsupported cont
 	await expect(content.getByRole('alert')).toHaveText(/Check your connection/);
 	await page.reload();
 	await expect(editor).toHaveText('Local edit');
-	await save.click();
+	// Autosave resumes the preserved operation after reload and detects the stale base.
 	await expect(content.getByText('Remote edit')).toBeVisible();
 	await expect(editor).toHaveText('Local edit');
 	await content.getByRole('button', { name: 'Apply draft to latest' }).click();
@@ -679,6 +679,41 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 	};
 }
 
+test('ROS-053 automatically saves block edits and preserves typing during acknowledgement', async ({
+	page,
+	context
+}) => {
+	const { state, opaque, content, editor } = await mentionWorkspace(page, context);
+	let releaseWrite!: () => void;
+	let writing = false;
+	const pendingWrite = new Promise<void>((resolve) => {
+		releaseWrite = resolve;
+	});
+	await page.route('**/content-blocks/**', async (route) => {
+		if (route.request().method() === 'PATCH' && !writing) {
+			writing = true;
+			await pendingWrite;
+		}
+		await route.fallback();
+	});
+	await editor.fill('First automatic draft');
+	await expect.poll(() => writing).toBe(true);
+	await editor.fill('Newer typing while the first save is in flight');
+	releaseWrite();
+	await expect.poll(() => state.writes.length).toBe(2);
+	await expect(content.getByText('Saved', { exact: true }).first()).toBeVisible();
+	await expect(content.getByRole('alert')).toHaveCount(0);
+	await expect(editor).toBeFocused();
+	await expect(editor).toHaveText('Newer typing while the first save is in flight');
+	expect(JSON.stringify(state.items[0].data)).toContain(
+		'Newer typing while the first save is in flight'
+	);
+	expect(state.items[1]).toEqual(opaque);
+	await page.reload();
+	await expect(content).toContainText('Newer typing while the first save is in flight');
+	expect(state.items[1]).toEqual(opaque);
+});
+
 test('ROS-012 inserts alias matches with keyboard and pointer, keeps mentions through failures and reloads, and navigates by ID', async ({
 	page,
 	context
@@ -765,7 +800,7 @@ test('ROS-012 excludes code and URLs, ignores stale searches, and offers accessi
 	state.searchMode = 'normal';
 	await page.getByRole('button', { name: 'Retry Card search' }).click();
 	await expect(page.getByRole('option', { name: /Untyped/ })).toHaveCount(0);
-	await expect(page.getByRole('option')).toHaveCount(2);
+	await expect(picker.getByRole('option')).toHaveCount(2);
 	await editor.fill('@missing');
 	await expect(page.getByText('No matching Cards in this World.')).toBeVisible();
 	await editor.press('Escape');

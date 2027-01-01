@@ -1,0 +1,344 @@
+[WebServer] (node:33932) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:33932) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:33932) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] Could not detect a supported production environment. See https://svelte.dev/docs/kit/adapters to learn how to configure your app to run on the platform of your choosing
+
+[WebServer] (node:35844) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+
+Running 63 tests using 8 workers
+
+(node:13776) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:36000) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:35008) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:35000) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:37300) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:38128) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:16680) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:38352) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[1/63] src\routes\page.svelte.e2e.ts:3:1 › has expected h1
+[2/63] src\routes\admin\accounts\accounts.e2e.ts:22:1 › unauthenticated visitors are denied the admin accounts route
+[3/63] src\routes\worlds\worlds.e2e.ts:102:1 › ROS-009 retains hierarchy drafts on validation and stale versions and keeps cached items read-only
+[4/63] src\routes\worlds\media.e2e.ts:184:1 › Media gallery navigates from World Info, loads pages, filters, validates uploads, retries with the same idempotency key, and uploads dropped files
+[5/63] src\routes\worlds\cards.e2e.ts:274:1 › Cards list supports loading, pagination, filters, empty, no-match, and unavailable retry
+[6/63] src\lib\sync\coordinator.e2e.ts:126:1 › keeps offline changes durable and replays them after a tab reload
+[7/63] src\routes\worlds\sync.e2e.ts:213:1 › offline-card-style retry state stays scoped to its World and can be retried from pending changes
+[8/63] src\lib\sync\coordinator.e2e.ts:195:1 › isolates queued changes by account and World and never replays another World
+[9/63] src\lib\sync\coordinator.e2e.ts:279:1 › retries transient failures with the same operation and idempotency key
+[10/63] src\lib\documents\card-mentions.e2e.ts:18:1 › ROS-012 text schema round-trips exact mentions and preserves unsupported content by refusing destructive edits
+[11/63] src\lib\sync\coordinator.e2e.ts:349:1 › submits operations for one resource strictly in sequence and one at a time
+[12/63] src\lib\sync\coordinator.e2e.ts:419:1 › preserves conflicted drafts and only overwrites after an explicit server-version or rebase action
+[13/63] src\lib\sync\coordinator.e2e.ts:511:1 › blocks revoked permissions without auto-retrying and keeps the local draft for recovery
+[14/63] src\lib\sync\coordinator.e2e.ts:556:1 › rejects local persistence failures publicly instead of losing the draft silently
+[15/63] src\lib\documents\card-mentions.e2e.ts:38:1 › ROS-012 canonical names, deletion fallbacks, account isolation, denied and missing targets use authorized cache only
+[16/63] src\lib\sync\coordinator.e2e.ts:593:1 › honors Retry-After for rate limits and backs off retryable service errors
+[17/63] src\lib\sync\coordinator.e2e.ts:639:1 › content block rebase preserves unknown blocks and fetches a fresh collection ETag
+[18/63] src\routes\admin\accounts\accounts.e2e.ts:30:1 › non-admin members receive a permission-denied state
+  1) src\routes\admin\accounts\accounts.e2e.ts:30:1 › non-admin members receive a permission-denied state 
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 403
+    Received: 401
+
+      31 | 	await useSession(context, USER_TOKEN);
+      32 | 	const response = await page.goto('/admin/accounts');
+    > 33 | 	expect(response?.status()).toBe(403);
+         | 	                           ^
+      34 | 	await expect(page.getByRole('heading', { name: 'Permission denied' })).toBeVisible();
+      35 | 	await expect(page.getByText('Platform administrator access required.')).toBeVisible();
+      36 | 	await expect(page.getByRole('link', { name: 'User accounts', exact: true })).toHaveCount(0);
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:33:29
+
+    Error Context: test-results\src-routes-admin-accounts--03b2f-e-a-permission-denied-state\error-context.md
+
+
+[19/63] src\routes\worlds\media.e2e.ts:439:1 › Media detail edits, shows mapped field errors, keeps stale input until reload, removes in-use images with confirmation, and restores them from the Removed view
+[20/63] src\routes\worlds\sync.e2e.ts:334:1 › pending changes groups resources and offers explicit recovery actions
+[21/63] src\routes\worlds\worlds.e2e.ts:219:1 › ROS-010 edits mixed blocks, recovers drafts and preserves unsupported content
+[22/63] src\routes\worlds\cards.e2e.ts:406:1 › cached Card reads are labeled, read-only, and revalidated when the connection returns
+(node:39488) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[23/63] src\routes\admin\accounts\accounts.e2e.ts:39:1 › logout clears browser cookies and reports when server revocation fails
+[24/63] src\routes\admin\accounts\accounts.e2e.ts:63:1 › platform admin sees the navigation entry and seeded accounts
+[25/63] src\routes\worlds\media.e2e.ts:702:1 › Media viewer permissions hide mutations, keep read-only browser access, and show forbidden, unavailable, and offline cached image states
+[26/63] src\routes\worlds\sync.e2e.ts:638:1 › local persistence failure is shown in the UI and preserves the user draft for retry
+[27/63] src\routes\worlds\cards.e2e.ts:459:1 › an unchanged offline create retries with the original idempotency key on reconnect
+[28/63] src\routes\worlds\cards.e2e.ts:507:1 › create form validates, keeps and restores draft, retries with one idempotency key, and saves typed Card
+[29/63] src\routes\worlds\worlds.e2e.ts:433:1 › ROS-009 real server creates, moves, reorders, archives, and restores documents from the workspace
+[30/63] src\routes\worlds\worlds.e2e.ts:682:1 › ROS-012 inserts alias matches with keyboard and pointer, keeps mentions through failures and reloads, and navigates by ID
+  2) src\routes\admin\accounts\accounts.e2e.ts:63:1 › platform admin sees the navigation entry and seeded accounts 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('link', { name: 'User accounts', exact: true })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('link', { name: 'User accounts', exact: true }) with timeout 5000ms
+      - waiting for getByRole('link', { name: 'User accounts', exact: true })
+
+
+      65 | 	await page.goto('/');
+      66 | 	const navLink = page.getByRole('link', { name: 'User accounts', exact: true });
+    > 67 | 	await expect(navLink).toBeVisible();
+         | 	                      ^
+      68 | 	await navLink.click();
+      69 | 	await expect(page).toHaveURL(/\/admin\/accounts$/);
+      70 | 	await expect(page.getByRole('heading', { name: 'User accounts', level: 1 })).toBeVisible();
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:67:24
+
+    Error Context: test-results\src-routes-admin-accounts--937cb-n-entry-and-seeded-accounts\error-context.md
+
+
+  3) src\routes\worlds\worlds.e2e.ts:682:1 › ROS-012 inserts alias matches with keyboard and pointer, keeps mentions through failures and reloads, and navigates by ID 
+
+    Error: expect(locator).toHaveAttribute(expected) failed
+
+    Locator: getByRole('region', { name: 'Document content' }).getByRole('link', { name: 'Queen Alys, open Card' })
+    Expected: "/worlds/11111111-1111-4111-8111-111111111111/cards/00000000-0000-4000-8000-000000000001"
+    Error: strict mode violation: getByRole('region', { name: 'Document content' }).getByRole('link', { name: 'Queen Alys, open Card' }) resolved to 2 elements:
+        1) <a class="card-mention" contenteditable="false" data-mention-state="fallback" aria-label="Queen Alys, open Card" data-card-mention="00000000-0000-4000-8000-000000000001" href="/worlds/11111111-1111-4111-8111-111111111111/cards/00000000-0000-4000-8000-000000000001">Queen Alys</a> aka getByRole('link', { name: 'Queen Alys, open Card' }).first()
+        2) <a class="card-mention" contenteditable="false" data-mention-state="fallback" aria-label="Queen Alys, open Card" data-card-mention="00000000-0000-4000-8000-000000000001" href="/worlds/11111111-1111-4111-8111-111111111111/cards/00000000-0000-4000-8000-000000000001">Queen Alys</a> aka getByRole('textbox', { name: 'Text block content' }).getByRole('link', { name: 'Queen Alys, open Card' })
+
+    Call log:
+      - Expect "toHaveAttribute" getByRole('region', { name: 'Document content' }).getByRole('link', { name: 'Queen Alys, open Card' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'Document content' }).getByRole('link', { name: 'Queen Alys, open Card' })
+
+
+      727 | 	await page.reload();
+      728 | 	const link = content.getByRole('link', { name: 'Queen Alys, open Card' });
+    > 729 | 	await expect(link).toHaveAttribute('href', `/worlds/${world.id}/cards/${queen.id}`);
+          | 	                   ^
+      730 | 	expect(state.cardReads).toBe(0);
+      731 | 	await link.focus();
+      732 | 	await link.press('Enter');
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\worlds\worlds.e2e.ts:729:21
+
+    Error Context: test-results\src-routes-worlds-worlds.e-893dd-reloads-and-navigates-by-ID\error-context.md
+
+
+[31/63] src\routes\worlds\cards.e2e.ts:772:1 › Card detail resolves references and delete confirms tombstone, survives failures, reloads stale version, and soft deletes
+(node:38364) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[32/63] src\routes\admin\accounts\accounts.e2e.ts:76:1 › create keeps draft values and shows field errors when the API rejects input
+(node:39084) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[33/63] src\routes\worlds\worlds.e2e.ts:736:1 › ROS-012 excludes code and URLs, ignores stale searches, and offers accessible retry and empty states on mobile
+[34/63] src\routes\worlds\cards.e2e.ts:935:1 › edit sends merge patch with ETag, preserves and restores draft across errors, copies draft, reloads latest, and saves
+[35/63] src\routes\worlds\cards.e2e.ts:1145:1 › Card type management validates, preserves drafts, edits subtype IDs, archives, and reactivates types and subtypes
+[36/63] src\routes\worlds\cards.e2e.ts:1486:1 › archived Card types and subtypes stay renderable and retain their classification on unrelated edits
+  4) src\routes\admin\accounts\accounts.e2e.ts:76:1 › create keeps draft values and shows field errors when the API rejects input 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('heading', { name: 'User accounts', level: 1 })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('heading', { name: 'User accounts', level: 1 }) with timeout 5000ms
+      - waiting for getByRole('heading', { name: 'User accounts', level: 1 })
+
+
+      17 | 	await useSession(context, ADMIN_TOKEN);
+      18 | 	await page.goto('/admin/accounts');
+    > 19 | 	await expect(page.getByRole('heading', { name: 'User accounts', level: 1 })).toBeVisible();
+         | 	                                                                             ^
+      20 | }
+      21 |
+      22 | test('unauthenticated visitors are denied the admin accounts route', async ({ page }) => {
+        at openAccountsAsAdmin (D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:19:79)
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:80:2
+
+    Error Context: test-results\src-routes-admin-accounts--8c6ac--when-the-API-rejects-input\error-context.md
+
+
+(node:37420) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[37/63] src\routes\admin\accounts\accounts.e2e.ts:148:1 › admin can create, edit, deactivate, and reactivate an account
+[38/63] src\routes\worlds\cards.e2e.ts:1615:1 › permissions hide mutation controls, detail 404 is safe, and capability fallbacks are explicit
+  5) src\routes\worlds\worlds.e2e.ts:736:1 › ROS-012 excludes code and URLs, ignores stale searches, and offers accessible retry and empty states on mobile 
+
+    Error: expect(locator).toHaveCount(expected) failed
+
+    Locator:  getByRole('option')
+    Expected: 2
+    Received: 4
+    Timeout:  5000ms
+
+    Call log:
+      - Expect "toHaveCount" getByRole('option') with timeout 5000ms
+      - waiting for getByRole('option')
+        14 × locator resolved to 4 elements
+           - unexpected value "4"
+
+
+      766 | 	await page.getByRole('button', { name: 'Retry Card search' }).click();
+      767 | 	await expect(page.getByRole('option', { name: /Untyped/ })).toHaveCount(0);
+    > 768 | 	await expect(page.getByRole('option')).toHaveCount(2);
+          | 	                                       ^
+      769 | 	await editor.fill('@missing');
+      770 | 	await expect(page.getByText('No matching Cards in this World.')).toBeVisible();
+      771 | 	await editor.press('Escape');
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\worlds\worlds.e2e.ts:768:41
+
+    Error Context: test-results\src-routes-worlds-worlds.e-5b34b--and-empty-states-on-mobile\error-context.md
+
+
+[39/63] src\routes\worlds\cards.e2e.ts:1718:1 › Card reference picker presents visible same-World Cards, retries list failures, stores only cardId, and resolves canonical names
+(node:38992) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[40/63] src\routes\worlds\worlds.e2e.ts:850:1 › super-admin can create, switch, edit, soft-delete, and restore a World
+[41/63] src\routes\worlds\cards.e2e.ts:1855:1 › Unavailable Card references stay safe and clearing removes only that property
+[42/63] src\routes\worlds\cards.e2e.ts:1959:1 › Card template management supports type-scoped create, edit conflict recovery, view, duplicate, archive, and reactivate
+[43/63] src\routes\worlds\worlds.e2e.ts:952:1 › list supports loading, cursor pagination, search, empty, and deleted-list errors
+  6) src\routes\admin\accounts\accounts.e2e.ts:148:1 › admin can create, edit, deactivate, and reactivate an account 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('heading', { name: 'User accounts', level: 1 })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('heading', { name: 'User accounts', level: 1 }) with timeout 5000ms
+      - waiting for getByRole('heading', { name: 'User accounts', level: 1 })
+
+
+      17 | 	await useSession(context, ADMIN_TOKEN);
+      18 | 	await page.goto('/admin/accounts');
+    > 19 | 	await expect(page.getByRole('heading', { name: 'User accounts', level: 1 })).toBeVisible();
+         | 	                                                                             ^
+      20 | }
+      21 |
+      22 | test('unauthenticated visitors are denied the admin accounts route', async ({ page }) => {
+        at openAccountsAsAdmin (D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:19:79)
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:149:2
+
+    Error Context: test-results\src-routes-admin-accounts--5990c-e-and-reactivate-an-account\error-context.md
+
+
+[44/63] src\routes\worlds\worlds.e2e.ts:1073:1 › create validation, conflicts, service failures, and 401 keep the World draft
+[45/63] src\routes\worlds\cards.e2e.ts:2243:1 › Card creation template chooser loads independently, retries apply, initializes draft, and keeps subtype edits
+(node:38940) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[46/63] src\routes\admin\accounts\accounts.e2e.ts:199:1 › duplicate email conflict is surfaced as a field error without losing the draft
+[47/63] src\routes\worlds\worlds.e2e.ts:1211:1 › settings preserve drafts across validation and conflicts, copy drafts, and reload latest
+[48/63] src\routes\worlds\cards.e2e.ts:2462:1 › Untyped Cards support explicit No type creation, cover picker, list, detail, and edit without type lookups
+[49/63] src\routes\worlds\cards.e2e.ts:2653:1 › typed to untyped conversion confirms before clearing, sends atomic patch, and preserves draft on conflict
+[50/63] src\routes\worlds\worlds.e2e.ts:1408:1 › non-owner sees no delete confirmation, keeps draft on 403, and gets a safe deleted-list denial
+[51/63] src\routes\worlds\cards.e2e.ts:2797:1 › Card creation chooser lists system and World templates, applies system templates, and opens the confirmed World duplicate for editing
+[52/63] src\routes\worlds\worlds.e2e.ts:1554:1 › list delete and restore require confirmation, send If-Match, and handle stale versions
+[53/63] src\routes\worlds\cards.e2e.ts:3093:1 › system and legacy World types coexist, with system types read-only and legacy Cards still editable
+  7) src\routes\admin\accounts\accounts.e2e.ts:199:1 › duplicate email conflict is surfaced as a field error without losing the draft 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('heading', { name: 'User accounts', level: 1 })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('heading', { name: 'User accounts', level: 1 }) with timeout 5000ms
+      - waiting for getByRole('heading', { name: 'User accounts', level: 1 })
+
+
+      17 | 	await useSession(context, ADMIN_TOKEN);
+      18 | 	await page.goto('/admin/accounts');
+    > 19 | 	await expect(page.getByRole('heading', { name: 'User accounts', level: 1 })).toBeVisible();
+         | 	                                                                             ^
+      20 | }
+      21 |
+      22 | test('unauthenticated visitors are denied the admin accounts route', async ({ page }) => {
+        at openAccountsAsAdmin (D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:19:79)
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:203:2
+
+    Error Context: test-results\src-routes-admin-accounts--05dde-or-without-losing-the-draft\error-context.md
+
+
+[54/63] src\routes\worlds\worlds.e2e.ts:1682:1 › service errors, network failures, empty state, and 404 World routes are recoverable
+[55/63] src\routes\worlds\cards.e2e.ts:3186:1 › System Card templates stay immutable, duplicate only after confirmation, and untyped World templates create and edit
+(node:32876) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[56/63] src\routes\admin\accounts\accounts.e2e.ts:215:1 › empty, service error, and network error states provide clear recovery actions
+[57/63] src\routes\worlds\worlds.e2e.ts:1769:1 › preferences preview drafts, apply appearance after save, and confirm reset defaults
+[58/63] src\routes\worlds\cards.e2e.ts:3549:1 › Cover image picker selects, previews, replaces, uploads, removes, and submits ROS-025 media without raw IDs
+[59/63] src\routes\worlds\worlds.e2e.ts:1956:1 › preferences preserve drafts across conflicts and outages, copy drafts, and reload latest
+[60/63] src\routes\worlds\worlds.e2e.ts:2143:1 › preferences show unavailable retry state and safe server permission fallback
+[61/63] src\routes\worlds\worlds.e2e.ts:2229:1 › preferences show deleted and not-found states without controls
+[62/63] src\routes\worlds\worlds.e2e.ts:2291:1 › super-admin can view, update, persist, switch shell light theme, and reset World preferences against backend
+  8) src\routes\admin\accounts\accounts.e2e.ts:215:1 › empty, service error, and network error states provide clear recovery actions 
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('heading', { name: 'User accounts', level: 1 })
+    Expected: visible
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" getByRole('heading', { name: 'User accounts', level: 1 }) with timeout 5000ms
+      - waiting for getByRole('heading', { name: 'User accounts', level: 1 })
+
+
+      17 | 	await useSession(context, ADMIN_TOKEN);
+      18 | 	await page.goto('/admin/accounts');
+    > 19 | 	await expect(page.getByRole('heading', { name: 'User accounts', level: 1 })).toBeVisible();
+         | 	                                                                             ^
+      20 | }
+      21 |
+      22 | test('unauthenticated visitors are denied the admin accounts route', async ({ page }) => {
+        at openAccountsAsAdmin (D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:19:79)
+        at D:\S+codes\VVD_Clone\rossete\client\src\routes\admin\accounts\accounts.e2e.ts:219:2
+
+    Error Context: test-results\src-routes-admin-accounts--7c178-vide-clear-recovery-actions\error-context.md
+
+
+[63/63] src\routes\worlds\worlds.e2e.ts:2424:1 › unauthenticated visitors are redirected from Worlds to sign in
+  8 failed
+    src\routes\admin\accounts\accounts.e2e.ts:30:1 › non-admin members receive a permission-denied state 
+    src\routes\admin\accounts\accounts.e2e.ts:63:1 › platform admin sees the navigation entry and seeded accounts 
+    src\routes\admin\accounts\accounts.e2e.ts:76:1 › create keeps draft values and shows field errors when the API rejects input 
+    src\routes\admin\accounts\accounts.e2e.ts:148:1 › admin can create, edit, deactivate, and reactivate an account 
+    src\routes\admin\accounts\accounts.e2e.ts:199:1 › duplicate email conflict is surfaced as a field error without losing the draft 
+    src\routes\admin\accounts\accounts.e2e.ts:215:1 › empty, service error, and network error states provide clear recovery actions 
+    src\routes\worlds\worlds.e2e.ts:682:1 › ROS-012 inserts alias matches with keyboard and pointer, keeps mentions through failures and reloads, and navigates by ID 
+    src\routes\worlds\worlds.e2e.ts:736:1 › ROS-012 excludes code and URLs, ignores stale searches, and offers accessible retry and empty states on mobile 
+  1 skipped
+  54 passed (1.0m)

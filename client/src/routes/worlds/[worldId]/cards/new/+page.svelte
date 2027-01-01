@@ -3,19 +3,18 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import type { PageProps } from './$types';
 	import {
 		CardApiError,
 		applyCardTemplate,
 		applySystemCardTemplate,
-		createCard,
 		createCardTemplate,
 		generateUuid,
 		listCardTemplates,
 		listCardTypes,
 		listSystemCardTemplates,
 		type CardTemplate,
-		type CreateCardRequest,
 		type CardType,
 		type SystemCardTemplate
 	} from '#lib/api/cards.ts';
@@ -51,9 +50,20 @@
 		type CardFormValues
 	} from '#lib/cards/form.ts';
 	import { readCardResource } from '#lib/cards/read-cache.ts';
-	import { formatCardTimestamp } from '#lib/cards/util.ts';
+	import { formatCardTimestamp, stableStringify } from '#lib/cards/util.ts';
 	import CardFormFields from '#lib/components/cards/CardFormFields.svelte';
 	import CardTemplateChooser from '#lib/components/cards/CardTemplateChooser.svelte';
+	import SyncStatusIndicator from '#lib/components/sync/SyncStatusIndicator.svelte';
+	import {
+		CARD_RESOURCE_TYPE,
+		SyncStorageError,
+		operationToCardApiError,
+		resourceKey as makeResourceKey,
+		syncCoordinator,
+		type AckEvent,
+		type PendingOperationRow
+	} from '#lib/sync/index.ts';
+	import { syncUi } from '#lib/sync/sync-state.svelte.ts';
 
 	let { data }: PageProps = $props();
 	let accountId = $derived(data.session.account?.id);
@@ -91,9 +101,11 @@
 	let saving = $state(false);
 	let canCreate = $state<boolean | null>(null);
 	let canManageTemplates = $state(false);
-	let replayOnReconnect: CreateCardRequest | null = null;
 	let busy = $derived(saving || Boolean(applyingTemplateId || duplicatingSystemTemplateId));
 	let permissionDenied = $state(false);
+	let autoCreateNotice = $state<string | null>(null);
+	let navigatingToCreated = $state(false);
+	const handledAckOperationIds = new SvelteSet<string>();
 
 	let draftReady = $state(false);
 	let draftRestored = $state(false);
@@ -103,7 +115,22 @@
 	let draftCopied = $state(false);
 	let draftCopyError = $state<string | null>(null);
 
+	let tempResourceId = $derived(createTempResourceId(idempotencyKey));
+	let tempSyncKey = $derived(
+		accountId && worldId
+			? makeResourceKey(accountId, worldId, CARD_RESOURCE_TYPE, tempResourceId)
+			: ''
+	);
+	let createSyncStatus = $derived(
+		accountId && worldId
+			? syncUi.resourceStatus(accountId, worldId, CARD_RESOURCE_TYPE, tempResourceId)
+			: null
+	);
 	let selectedType = $derived(cardTypes.find((type) => type.id === form.typeId) ?? null);
+
+	function createTempResourceId(key: string): string {
+		return `pending:${key}`;
+	}
 
 	function formSnapshot(): CardFormValues {
 		return JSON.parse(JSON.stringify(form)) as CardFormValues;
@@ -112,14 +139,17 @@
 	async function persistDraft(pending = draftPending) {
 		if (!worldId || !draftReady) return;
 		const now = new Date().toISOString();
-		await writeCardDraft({
-			key: cardCreateDraftKey(worldId),
-			updatedAt: now,
-			data: formSnapshot(),
-			pending,
-			idempotencyKey,
-			templateId: appliedTemplateId || null
-		});
+		await writeCardDraft(
+			{
+				key: cardCreateDraftKey(worldId, accountId),
+				updatedAt: now,
+				data: formSnapshot(),
+				pending,
+				idempotencyKey,
+				templateId: appliedTemplateId || null
+			},
+			true
+		);
 	}
 
 	function syncDraft() {
@@ -128,17 +158,25 @@
 		void idempotencyKey;
 		void selectedTemplateId;
 		if (isCardFormPristine(form)) {
-			void removeCardDraft(cardCreateDraftKey(worldId));
+			void removeCardDraft(cardCreateDraftKey(worldId, accountId));
 			return;
 		}
 		const data = JSON.parse(serialized) as CardFormValues;
-		void writeCardDraft({
-			key: cardCreateDraftKey(worldId),
-			updatedAt: new Date().toISOString(),
-			data,
-			pending: draftPending,
-			idempotencyKey,
-			templateId: appliedTemplateId || null
+		void writeCardDraft(
+			{
+				key: cardCreateDraftKey(worldId, accountId),
+				updatedAt: new Date().toISOString(),
+				data,
+				pending: draftPending,
+				idempotencyKey,
+				templateId: appliedTemplateId || null
+			},
+			true
+		).catch((error: unknown) => {
+			generalError =
+				error instanceof Error
+					? error.message
+					: 'Changes could not be saved on this device. Copy your draft before closing this page.';
 		});
 	}
 
@@ -358,6 +396,7 @@
 	function resetMessages() {
 		generalError = null;
 		conflictMessage = null;
+		autoCreateNotice = null;
 		draftCopied = false;
 		draftCopyError = null;
 		duplicateError = null;
@@ -377,7 +416,8 @@
 		canManageTemplates = false;
 		cachedTemplates = false;
 		cachedSystemTemplates = false;
-		replayOnReconnect = null;
+		navigatingToCreated = false;
+		handledAckOperationIds.clear();
 		world = null;
 		cardTypes = [];
 		templates = [];
@@ -404,28 +444,93 @@
 				typesResult.capabilities.canManageTypes ??
 				(data.session.isSuperAdmin || accountId === world.ownerAccountId);
 
-			const saved = await readCardDraft<CardFormValues>(cardCreateDraftKey(id));
+			if (accountId) {
+				try {
+					await syncCoordinator().prepareAccount(accountId);
+				} catch {
+					// Local draft restoration still works from the legacy browser draft store.
+				}
+			}
 			if (seq !== requestSeq) return;
+			const saved = await readCardDraft<CardFormValues>(cardCreateDraftKey(id, accountId));
+			if (seq !== requestSeq) return;
+			const savedKey = saved?.idempotencyKey ?? '';
+			let pendingOperation: PendingOperationRow | undefined;
+			if (savedKey && accountId) {
+				const savedSyncKey = makeResourceKey(
+					accountId,
+					id,
+					CARD_RESOURCE_TYPE,
+					createTempResourceId(savedKey)
+				);
+				pendingOperation = syncCoordinator().getOperationsForResource(savedSyncKey)[0];
+			}
+			if (!pendingOperation && !saved && accountId) {
+				const operations = syncCoordinator()
+					.getSnapshot()
+					.operations.filter(
+						(operation) =>
+							operation.accountId === accountId &&
+							operation.worldId === id &&
+							operation.resourceType === CARD_RESOURCE_TYPE &&
+							operation.operationType === 'create' &&
+							operation.resourceId.startsWith('pending:')
+					);
+				pendingOperation = operations.at(-1);
+			}
+			let restoredForm: CardFormValues | null = null;
 			if (saved && saved.data) {
-				const restored = normalizeCardForm(saved.data);
-				if (!isCardFormPristine(restored)) {
-					form = restored;
-					draftRestored = true;
-					draftPending = Boolean(saved.pending);
-					draftUpdatedAt = saved.updatedAt ?? null;
-					if (saved.idempotencyKey) idempotencyKey = saved.idempotencyKey;
-					if (saved.templateId) {
-						selectedTemplateId = saved.templateId;
-						appliedTemplateId = saved.templateId;
-						resolveAppliedTemplateName();
-					}
-					if (draftPending) {
-						generalError =
-							'Draft pending — not saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.';
-					}
+				const normalized = normalizeCardForm(saved.data);
+				if (!isCardFormPristine(normalized)) restoredForm = normalized;
+			}
+			if (!restoredForm && pendingOperation) {
+				const resource = syncCoordinator().getResourceState(pendingOperation.resourceKey);
+				const raw = resource?.localPayload;
+				if (raw && typeof raw === 'object') {
+					const normalized = normalizeCardForm(raw);
+					if (!isCardFormPristine(normalized)) restoredForm = normalized;
+				}
+			}
+			if (restoredForm) {
+				form = restoredForm;
+				draftRestored = true;
+				draftUpdatedAt = saved?.updatedAt ?? pendingOperation?.createdAt ?? null;
+				const restoredKey =
+					savedKey ||
+					pendingOperation?.idempotencyKey ||
+					pendingOperation?.resourceId.slice('pending:'.length) ||
+					'';
+				if (restoredKey) idempotencyKey = restoredKey;
+				const templateId = saved?.templateId;
+				if (templateId) {
+					selectedTemplateId = templateId;
+					appliedTemplateId = templateId;
+					resolveAppliedTemplateName();
+				}
+				const pendingOp = pendingOperation;
+				const operationUnsynced = Boolean(
+					pendingOp &&
+					(pendingOp.status === 'queued' ||
+						pendingOp.status === 'sending' ||
+						pendingOp.status === 'conflict')
+				);
+				draftPending = Boolean(saved?.pending) || operationUnsynced;
+				if (draftPending) {
+					generalError =
+						'Draft pending — not saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.';
 				}
 			}
 			draftReady = true;
+			if (restoredForm && accountId) {
+				const restoredSyncKey = makeResourceKey(
+					accountId,
+					id,
+					CARD_RESOURCE_TYPE,
+					createTempResourceId(idempotencyKey)
+				);
+				const storedAck = syncCoordinator().getLastAck(restoredSyncKey);
+				if (storedAck) void processCreateAck(storedAck);
+			}
 		} catch (error) {
 			if (seq !== requestSeq) return;
 			loadError = toCardPageError(error, 'Unable to load Card creation', 'World not found');
@@ -442,7 +547,9 @@
 	}
 
 	onMount(() => {
+		const unsubscribe = syncCoordinator().onAcknowledged(handleCoordinatorAck);
 		syncPage();
+		return () => unsubscribe();
 	});
 
 	afterNavigate(() => {
@@ -451,7 +558,7 @@
 
 	async function discardDraft() {
 		if (busy) return;
-		replayOnReconnect = null;
+		const previousSyncKey = tempSyncKey;
 		draftReady = false;
 		form = emptyCardForm();
 		errors = {};
@@ -460,8 +567,10 @@
 		draftRestored = false;
 		draftPending = false;
 		draftUpdatedAt = null;
+		handledAckOperationIds.clear();
 		idempotencyKey = generateUuid();
-		await removeCardDraft(cardCreateDraftKey(worldId));
+		await removeCardDraft(cardCreateDraftKey(worldId, accountId));
+		if (previousSyncKey) await syncCoordinator().discardLocalDraft(previousSyncKey);
 		draftReady = true;
 	}
 
@@ -481,17 +590,96 @@
 		}
 	}
 
+	function handleCoordinatorAck(event: AckEvent) {
+		if (!accountId || !worldId) return;
+		if (event.accountId !== accountId || event.worldId !== worldId) return;
+		if (event.resourceType !== CARD_RESOURCE_TYPE || event.operationType !== 'create') return;
+		if (event.previousResourceId !== createTempResourceId(idempotencyKey)) return;
+		void processCreateAck(event);
+	}
+
+	async function processCreateAck(event: AckEvent) {
+		if (!accountId || !worldId) return;
+		if (event.accountId !== accountId || event.worldId !== worldId) return;
+		if (event.resourceType !== CARD_RESOURCE_TYPE || event.operationType !== 'create') return;
+		if (event.previousResourceId !== createTempResourceId(idempotencyKey)) return;
+		if (handledAckOperationIds.has(event.operationId)) return;
+		handledAckOperationIds.add(event.operationId);
+		const matches =
+			event.localPayload !== undefined &&
+			stableStringify(event.localPayload) === stableStringify(formSnapshot());
+		if (matches) {
+			if (navigatingToCreated) return;
+			navigatingToCreated = true;
+			const targetWorldId = worldId;
+			const createdCardId = event.resourceId;
+			draftReady = false;
+			draftPending = false;
+			draftRestored = false;
+			generalError = null;
+			conflictMessage = null;
+			autoCreateNotice = null;
+			await removeCardDraft(cardCreateDraftKey(targetWorldId));
+			if (targetWorldId !== page.params.worldId) return;
+			await goto(
+				resolve('/worlds/[worldId]/cards/[cardId]?notice=created', {
+					worldId: targetWorldId,
+					cardId: createdCardId
+				})
+			);
+			return;
+		}
+		draftPending = false;
+		draftUpdatedAt = new Date().toISOString();
+		const nextKey = generateUuid();
+		idempotencyKey = nextKey;
+		await writeCardDraft({
+			key: cardCreateDraftKey(worldId, accountId),
+			updatedAt: draftUpdatedAt,
+			data: formSnapshot(),
+			pending: false,
+			idempotencyKey: nextKey,
+			templateId: appliedTemplateId || null
+		});
+		autoCreateNotice =
+			'A Card was created from the earlier submitted draft. Because this form changed before it was sent, your newer changes remain here as a new local draft.';
+	}
+
+	async function handleCreateSubmitError(error: CardApiError, activeType: CardType | null) {
+		const { mapped, unmapped } = mapCardFieldErrors(
+			error.fieldErrors,
+			activeType?.propertyDefinitions ?? [],
+			form,
+			'create'
+		);
+		errors = mapped;
+		if (isCardConflict(error)) {
+			conflictMessage = cardErrorText(error);
+			if (unmapped.length > 0) generalError = unmapped.join(' ');
+		} else if (isCardOfflineError(error)) {
+			draftPending = true;
+			generalError = `${operationErrorMessage(error, unmapped)} Your draft is pending and has not been saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.`;
+		} else if (
+			Object.keys(mapped).length === 0 ||
+			unmapped.length > 0 ||
+			error.status === 401 ||
+			error.status === 403
+		) {
+			generalError = operationErrorMessage(error, unmapped);
+		} else {
+			generalError = unmapped.length > 0 ? unmapped.join(' ') : null;
+		}
+		if (error.status === 401 || error.status === 403) permissionDenied = true;
+		await persistDraft(draftPending);
+	}
+
 	async function submitCreate(event?: SubmitEvent) {
 		event?.preventDefault();
 		if (busy || permissionDenied || canCreate === false || !worldId) return;
 		const id = worldId;
 		const seq = requestSeq;
-		replayOnReconnect = null;
 
-		generalError = null;
-		conflictMessage = null;
-		draftCopied = false;
-		draftCopyError = null;
+		resetMessages();
 
 		const activeType = selectedType;
 		const clientErrors = validateCardForm(form, activeType, 'create');
@@ -502,48 +690,46 @@
 		}
 		const payload = buildCreateCardInput(form, activeType);
 		const key = idempotencyKey;
+		const snapshot = formSnapshot();
 		saving = true;
 		try {
 			await persistDraft(true);
-			const result = await createCard(id, payload, key);
-			if (seq === requestSeq) draftReady = false;
-			await removeCardDraft(cardCreateDraftKey(id));
+			if (!accountId || !tempSyncKey) {
+				throw new SyncStorageError('Sign in again to create this Card.');
+			}
+			const syncKey = makeResourceKey(accountId, id, CARD_RESOURCE_TYPE, createTempResourceId(key));
+			const { operation } = await syncCoordinator().queueLocalChange({
+				accountId,
+				worldId: id,
+				resourceType: CARD_RESOURCE_TYPE,
+				resourceId: createTempResourceId(key),
+				operationType: 'create',
+				payload: { input: payload },
+				localPayload: snapshot,
+				baseVersion: null,
+				idempotencyKey: key,
+				autoFlush: false,
+				retryConflict: true
+			});
+			await syncCoordinator().flushResource(syncKey, { force: true, ignoreOffline: true });
 			if (seq !== requestSeq) return;
-			await goto(
-				resolve('/worlds/[worldId]/cards/[cardId]?notice=created', {
-					worldId,
-					cardId: result.card.id
-				})
-			);
+			const unresolved = syncCoordinator().getOperation(operation.operationId);
+			if (unresolved) {
+				await handleCreateSubmitError(operationToCardApiError(unresolved), activeType);
+			} else {
+				const ack = syncCoordinator().getLastAck(syncKey);
+				if (ack && ack.operationId === operation.operationId) {
+					await processCreateAck(ack);
+				}
+			}
 		} catch (error) {
 			if (seq !== requestSeq) return;
 			if (error instanceof CardApiError) {
-				const { mapped, unmapped } = mapCardFieldErrors(
-					error.fieldErrors,
-					activeType?.propertyDefinitions ?? [],
-					form,
-					'create'
-				);
-				errors = mapped;
-				if (isCardConflict(error)) {
-					conflictMessage = cardErrorText(error);
-					if (unmapped.length > 0) generalError = unmapped.join(' ');
-				} else if (isCardOfflineError(error)) {
-					draftPending = true;
-					if (error.status === 0 && !navigator.onLine) replayOnReconnect = payload;
-					generalError = `${operationErrorMessage(error, unmapped)} Your draft is pending and has not been saved to the server. Retry create sends the same idempotency key so a duplicate Card is not created.`;
-				} else if (
-					Object.keys(mapped).length === 0 ||
-					unmapped.length > 0 ||
-					error.status === 401 ||
-					error.status === 403
-				) {
-					generalError = operationErrorMessage(error, unmapped);
-				} else {
-					generalError = unmapped.length > 0 ? unmapped.join(' ') : null;
-				}
-				if (error.status === 401 || error.status === 403) permissionDenied = true;
-				await persistDraft(draftPending);
+				await handleCreateSubmitError(error, activeType);
+			} else if (error instanceof SyncStorageError) {
+				generalError = error.message;
+				draftPending = false;
+				await persistDraft(false);
 			} else {
 				generalError = 'An unexpected error occurred. Try again.';
 				await persistDraft(draftPending);
@@ -556,14 +742,6 @@
 	function reconnect() {
 		if (cachedTemplates) retryLoadTemplates();
 		if (cachedSystemTemplates) retryLoadSystemTemplates();
-		const payload = replayOnReconnect;
-		replayOnReconnect = null;
-		if (
-			payload &&
-			JSON.stringify(payload) === JSON.stringify(buildCreateCardInput(form, selectedType))
-		) {
-			void submitCreate();
-		}
 	}
 </script>
 
@@ -693,6 +871,15 @@
 				</div>
 			{/if}
 
+			{#if autoCreateNotice}
+				<div
+					role="status"
+					class="rounded-lg border border-info/40 bg-info/10 px-4 py-3 text-sm text-info"
+				>
+					{autoCreateNotice}
+				</div>
+			{/if}
+
 			{#if conflictMessage}
 				<div
 					role="alert"
@@ -800,6 +987,14 @@
 			</fieldset>
 
 			<div class="flex flex-wrap items-center gap-2">
+				{#if accountId && tempSyncKey && createSyncStatus && createSyncStatus.operationCount > 0}
+					<SyncStatusIndicator
+						{accountId}
+						{worldId}
+						resourceType={CARD_RESOURCE_TYPE}
+						resourceId={tempResourceId}
+					/>
+				{/if}
 				{#if !permissionDenied}
 					<button
 						type="submit"

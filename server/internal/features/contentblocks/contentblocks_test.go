@@ -579,6 +579,47 @@ func TestAuthorizationLifecycleAndCrossWorld(t *testing.T) {
 	}
 }
 
+func TestReplayReauthorizesRevokedWritePermission(t *testing.T) {
+	f := newTestFixture()
+	key := testUUID(950)
+	request := CreateRequest{Type: BlockTypeText, SchemaVersion: 1, Data: textData("Original")}
+	created := mustCreate(t, f, f.owner, versionTag(1), key, request)
+	collection := mustList(t, f, f.owner, f.worldID, f.docID)
+	if collection.Version != 2 || len(collection.Items) != 1 || collection.Items[0].ID != created.Block.ID {
+		t.Fatalf("created collection = %+v", collection)
+	}
+	audits := len(f.repo.Audits())
+
+	// Permission is revoked between the original save and its queued retry.
+	docKey := normalizeID(f.worldID) + ":" + normalizeID(f.docID)
+	doc := f.docs.docs[docKey]
+	doc.Write = false
+	f.docs.docs[docKey] = doc
+	_, replayErr := f.service.Create(f.ctx, f.owner, f.worldID, f.docID, versionTag(1), key, request)
+	assertProblem(t, replayErr, http.StatusForbidden, "forbidden")
+	if got := mustList(t, f, f.owner, f.worldID, f.docID); got.Version != 2 || len(got.Items) != 1 {
+		t.Fatalf("denied replay changed collection: %+v", got)
+	}
+	if len(f.repo.Audits()) != audits {
+		t.Fatalf("denied replay wrote an audit record")
+	}
+
+	// Cross-World document references are rejected on every mutation path.
+	doc.Write = true
+	f.docs.docs[docKey] = doc
+	_, crossCreateErr := f.service.Create(f.ctx, f.owner, f.worldID, f.otherDocID, versionTag(2), "", request)
+	assertProblem(t, crossCreateErr, http.StatusNotFound, "document_not_found")
+	_, crossUpdateErr := f.service.Update(f.ctx, f.owner, f.worldID, f.otherDocID, created.Block.ID, versionTag(2), UpdateRequest{
+		Data: textData("Cross World"),
+	})
+	assertProblem(t, crossUpdateErr, http.StatusNotFound, "document_not_found")
+	_, crossDeleteErr := f.service.Delete(f.ctx, f.owner, f.otherWorldID, f.docID, created.Block.ID, versionTag(2))
+	assertProblem(t, crossDeleteErr, http.StatusNotFound, "document_not_found")
+	if got := mustList(t, f, f.owner, f.worldID, f.docID); got.Version != 2 || len(got.Items) != 1 {
+		t.Fatalf("cross-World mutation changed collection: %+v", got)
+	}
+}
+
 func TestAtomicityAndAuditTrail(t *testing.T) {
 	f := newTestFixture()
 	// A repository callback failure must leave persisted blocks, version, and

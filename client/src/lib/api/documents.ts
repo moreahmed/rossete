@@ -72,15 +72,32 @@ export interface DocumentResult<T> {
 }
 
 export class DocumentApiError extends Error {
+	retryAfterSeconds: number | null;
+	etag: string | null;
+
 	constructor(
 		public status: number,
 		public code: string,
 		message: string,
-		public fieldErrors: Record<string, string[]> = {}
+		public fieldErrors: Record<string, string[]> = {},
+		retryAfterSeconds: number | null = null,
+		etag: string | null = null
 	) {
 		super(message);
 		this.name = 'DocumentApiError';
+		this.retryAfterSeconds = retryAfterSeconds;
+		this.etag = etag;
 	}
+}
+
+function parseRetryAfter(headers: Headers): number | null {
+	const raw = headers.get('retry-after');
+	if (!raw) return null;
+	const seconds = Number(raw);
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+	const date = Date.parse(raw);
+	if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+	return null;
 }
 
 function parseFieldErrors(value: unknown): Record<string, string[]> {
@@ -118,8 +135,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Documen
 	if (!response.ok) {
 		const payload =
 			body && typeof body === 'object'
-				? (body as { code?: unknown; message?: unknown; fieldErrors?: unknown })
+				? (body as {
+						code?: unknown;
+						message?: unknown;
+						fieldErrors?: unknown;
+						retryAfterSeconds?: unknown;
+					})
 				: {};
+		const retryAfter =
+			typeof payload.retryAfterSeconds === 'number'
+				? payload.retryAfterSeconds
+				: parseRetryAfter(response.headers);
 		throw new DocumentApiError(
 			response.status,
 			typeof payload.code === 'string' ? payload.code : 'request_failed',
@@ -128,7 +154,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Documen
 				: response.status === 404
 					? 'The document or folder could not be found.'
 					: 'The document request could not be completed. Try again.',
-			parseFieldErrors(payload.fieldErrors)
+			parseFieldErrors(payload.fieldErrors),
+			retryAfter,
+			response.headers.get('etag')
 		);
 	}
 	if (body === null) {

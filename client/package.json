@@ -18,6 +18,8 @@
 		"format": "prettier --write .",
 		"test:e2e": "playwright install && playwright test",
 		"test:search": "playwright test --config playwright.search.config.ts",
+		"test:sync": "playwright test --config playwright.sync.config.ts",
+		"test:sync-browser": "playwright test --config playwright.sync-browser.config.ts",
 		"test": "npm run test:e2e"
 	},
 	"devDependencies": {

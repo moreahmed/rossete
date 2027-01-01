@@ -3,13 +3,16 @@
 	import { onMount } from 'svelte';
 	import favicon from '#lib/assets/favicon.svg';
 	import WorldContextSwitcher from '#lib/components/WorldContextSwitcher.svelte';
+	import WorldSyncIndicator from '#lib/components/sync/WorldSyncIndicator.svelte';
+	import { syncCoordinator } from '#lib/sync/index.ts';
+	import { syncUi } from '#lib/sync/sync-state.svelte.ts';
 	import { getWorldPreferences } from '#lib/api/worlds.ts';
 	import { applyShellAppearance, clearShellAppearance } from '#lib/worlds/appearance.ts';
 	import {
 		WORLD_PREFERENCES_CHANGED_EVENT,
 		type WorldPreferencesChangedDetail
 	} from '#lib/worlds/events.ts';
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import type { LayoutProps } from './$types';
@@ -66,11 +69,63 @@
 		}
 	}
 
-	afterNavigate(() => {
-		void syncShellAppearanceForPath(page.url.pathname);
+	let accountId = $derived(data.session.authenticated ? (data.session.account?.id ?? null) : null);
+	let routeWorldId = $derived(activeWorldId(page.url.pathname));
+	let syncStartupError = $state<string | null>(null);
+
+	async function syncCoordinatorScope() {
+		if (!accountId) {
+			syncCoordinator().stop();
+			await syncCoordinator().setActiveWorld(null);
+			return;
+		}
+		const coordinator = syncCoordinator();
+		const snapshot = coordinator.getSnapshot();
+		if (snapshot.accountId !== accountId) {
+			await coordinator.start(accountId, routeWorldId);
+		} else if (snapshot.worldId !== routeWorldId) {
+			await coordinator.setActiveWorld(routeWorldId);
+		}
+	}
+
+	function updateSyncScope() {
+		void syncCoordinatorScope()
+			.then(() => {
+				syncStartupError = null;
+			})
+			.catch(() => {
+				syncStartupError =
+					'Saved changes on this device could not be loaded. Keep this page open and retry by reloading.';
+			});
+	}
+
+	beforeNavigate(() => {
+		if (routeWorldId) void syncCoordinator().flushWorld(routeWorldId, { force: false });
 	});
 
+	afterNavigate(() => {
+		void syncShellAppearanceForPath(page.url.pathname);
+		updateSyncScope();
+	});
+
+	let pendingForLogout = $derived(
+		syncUi.snapshot.operations.filter(
+			(operation) => operation.accountId === accountId && operation.status !== 'acknowledged'
+		).length
+	);
+
+	function warnPendingOnLogout(event: SubmitEvent) {
+		if (pendingForLogout === 0) return;
+		const message = `${pendingForLogout} change${pendingForLogout === 1 ? '' : 's'} in this browser ${
+			pendingForLogout === 1 ? 'has' : 'have'
+		} not been synced to the server yet. They will remain on this device for this account. Log out?`;
+		if (!window.confirm(message)) event.preventDefault();
+	}
+
 	onMount(() => {
+		const unbindSync = syncUi.bind();
+		updateSyncScope();
+
 		function handlePreferencesChanged(event: Event) {
 			const detail = (event as CustomEvent<WorldPreferencesChangedDetail>).detail;
 			if (!detail?.worldId || !detail.preferences) return;
@@ -85,6 +140,7 @@
 		return () => {
 			window.removeEventListener(WORLD_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged);
 			clearShellAppearance();
+			unbindSync();
 		};
 	});
 </script>
@@ -164,6 +220,9 @@
 					<span class="rs-topbar-dot" aria-hidden="true"></span>
 					{#if data.session.authenticated && !page.url.pathname.startsWith('/admin')}
 						<WorldContextSwitcher />
+						{#if routeWorldId}
+							<WorldSyncIndicator worldId={routeWorldId} accountId={accountId ?? undefined} />
+						{/if}
 					{:else}
 						<span>{page.url.pathname.startsWith('/admin') ? 'Administration' : 'Workspace'}</span>
 					{/if}
@@ -188,7 +247,7 @@
 						<a href={resolve('/login')} class="rs-topbar-signin">Sign in</a>
 					{/if}
 					{#if data.session.authenticated}
-						<form method="POST" action={resolve('/logout')}>
+						<form method="POST" action={resolve('/logout')} onsubmit={warnPendingOnLogout}>
 							<button class="rs-topbar-signin" type="submit">Log out</button>
 						</form>
 					{/if}
@@ -196,6 +255,22 @@
 			</header>
 
 			<main class="rs-app-main">
+				{#if syncStartupError}
+					<p
+						role="alert"
+						class="mb-4 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-danger"
+					>
+						{syncStartupError}
+					</p>
+				{/if}
+				{#if syncUi.storageFailure}
+					<p
+						role="alert"
+						class="mb-4 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-danger"
+					>
+						{syncUi.storageFailure}
+					</p>
+				{/if}
 				{@render children()}
 			</main>
 		</div>
