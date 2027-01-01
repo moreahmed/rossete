@@ -1,0 +1,676 @@
+openapi: 3.1.0
+info:
+  title: Rossete Relation Trees API
+  version: 1.0.0
+  description: >-
+    ROS-022 manages World-scoped, manually authored Relation Trees and their
+    independent variants. Nodes may reference Cards or exist independently.
+    Tree edges are presentation data and do not create or mutate ROS-015
+    canonical Card relationships. An edge may optionally reference an existing
+    ROS-015 relationship for traceability.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Relation Trees
+  - name: Relation Tree Variants
+  - name: Relation Tree Graphs
+paths:
+  /worlds/{worldId}/relation-trees:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Relation Trees]
+      operationId: listRelationTrees
+      summary: List active Relation Trees in a World
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Visible active trees
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Relation Trees]
+      operationId: createRelationTree
+      summary: Create a tree and its initial empty variant
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRelationTreeRequest' }
+      responses:
+        '201':
+          description: Tree and initial variant created atomically
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /worlds/{worldId}/relation-trees/{treeId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TreeId'
+    get:
+      tags: [Relation Trees]
+      operationId: getRelationTree
+      summary: Get tree metadata and active variants
+      responses:
+        '200':
+          description: Tree details
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Relation Trees]
+      operationId: updateRelationTree
+      summary: Update tree metadata
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateRelationTreeRequest' }
+      responses:
+        '200':
+          description: Updated tree
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTree' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Relation Trees]
+      operationId: deleteRelationTree
+      summary: Soft-remove a Relation Tree
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Tree soft-deleted; variants and graph data retained }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /worlds/{worldId}/relation-trees/{treeId}/variants:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TreeId'
+    get:
+      tags: [Relation Tree Variants]
+      operationId: listRelationTreeVariants
+      summary: List active variants in display order
+      responses:
+        '200':
+          description: Active variants
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeVariantPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Relation Tree Variants]
+      operationId: createRelationTreeVariant
+      summary: Create a blank variant or duplicate an existing variant
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateVariantRequest' }
+      responses:
+        '201':
+          description: Variant created; duplicated graph elements receive new IDs
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeVariant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TreeId'
+      - $ref: '#/components/parameters/VariantId'
+    get:
+      tags: [Relation Tree Variants]
+      operationId: getRelationTreeVariant
+      summary: Get variant metadata
+      responses:
+        '200':
+          description: Variant metadata
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeVariant' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Relation Tree Variants]
+      operationId: updateRelationTreeVariant
+      summary: Update variant name, description or display order
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateVariantRequest' }
+      responses:
+        '200':
+          description: Updated variant
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeVariant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Relation Tree Variants]
+      operationId: deleteRelationTreeVariant
+      summary: Soft-remove a variant; the last active variant cannot be removed
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Variant soft-deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}/graph:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TreeId'
+      - $ref: '#/components/parameters/VariantId'
+    get:
+      tags: [Relation Tree Graphs]
+      operationId: getRelationTreeVariantGraph
+      summary: Get the canonical graph snapshot for a variant
+      responses:
+        '200':
+          description: Graph snapshot
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeGraph' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Relation Tree Graphs]
+      operationId: replaceRelationTreeVariantGraph
+      summary: Atomically replace the graph snapshot
+      description: >-
+        This is a complete snapshot replacement. Existing element IDs are
+        retained; new elements omit IDs and receive server-generated IDs.
+        Omitted existing elements are removed. All references and geometry
+        are validated before any write. The graph ETag is independent of tree
+        metadata and other variants. This operation never mutates ROS-015.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceGraphRequest' }
+      responses:
+        '200':
+          description: Canonical graph persisted
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationTreeGraph' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TreeId:
+      name: treeId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    VariantId:
+      name: variantId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: [string, 'null'], maxLength: 2048 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag from the latest representation of the mutated resource.
+      schema: { type: string, minLength: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, format: uuid }
+  headers:
+    ETag:
+      description: Strong resource version for optimistic concurrency.
+      schema: { type: string }
+    Location:
+      description: Canonical URL of the created resource.
+      schema: { type: string, format: uri-reference }
+  schemas:
+    RelationTree:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, description, createdAt, updatedAt, deletedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+    RelationTreeDetail:
+      allOf:
+        - $ref: '#/components/schemas/RelationTree'
+        - type: object
+          required: [variants]
+          properties:
+            variants:
+              type: array
+              items: { $ref: '#/components/schemas/RelationTreeVariant' }
+    CreateRelationTreeRequest:
+      type: object
+      additionalProperties: false
+      required: [name, initialVariantName]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        initialVariantName: { type: string, minLength: 1, maxLength: 120 }
+    UpdateRelationTreeRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+    RelationTreeVariant:
+      type: object
+      additionalProperties: false
+      required: [id, treeId, worldId, name, description, position, graphVersion, createdAt, updatedAt, deletedAt]
+      properties:
+        id: { type: string, format: uuid }
+        treeId: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, 'null'], maxLength: 2000 }
+        position: { type: integer, minimum: 0 }
+        graphVersion: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+    CreateVariantRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, 'null'], maxLength: 2000 }
+        position: { type: integer, minimum: 0 }
+        duplicateVariantId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional active variant in this tree to duplicate.
+    UpdateVariantRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, 'null'], maxLength: 2000 }
+        position: { type: integer, minimum: 0 }
+    Point:
+      type: object
+      additionalProperties: false
+      required: [x, y]
+      properties:
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+    Anchor:
+      type: object
+      additionalProperties: false
+      required: [x, y]
+      properties:
+        x: { type: number, minimum: 0, maximum: 1 }
+        y: { type: number, minimum: 0, maximum: 1 }
+    NodeSize:
+      type: object
+      additionalProperties: false
+      required: [width, height]
+      properties:
+        width: { type: number, exclusiveMinimum: 0, maximum: 2000 }
+        height: { type: number, exclusiveMinimum: 0, maximum: 2000 }
+    NodeStyle:
+      type: object
+      additionalProperties: false
+      properties:
+        color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+        icon: { type: [string, 'null'], maxLength: 100 }
+    RelationNode:
+      type: object
+      additionalProperties: false
+      required: [id, cardId, label, kind, description, imageMediaId, lifeStatus, position, size, style]
+      properties:
+        id: { type: string, format: uuid }
+        cardId: { type: [string, 'null'], format: uuid }
+        label: { type: [string, 'null'], maxLength: 200 }
+        kind:
+          type: string
+          enum: [character, entity, group, place, other]
+        description: { type: [string, 'null'], maxLength: 2000 }
+        imageMediaId: { type: [string, 'null'], format: uuid }
+        lifeStatus:
+          type: [string, 'null']
+          enum: [alive, deceased, null]
+        position: { $ref: '#/components/schemas/Point' }
+        size: { oneOf: [{ $ref: '#/components/schemas/NodeSize' }, { type: 'null' }] }
+        style: { $ref: '#/components/schemas/NodeStyle' }
+    RelationEdge:
+      type: object
+      additionalProperties: false
+      required: [id, sourceNodeId, targetNodeId, label, icon, relationshipId, direction, lineStyle, sourceAnchor, targetAnchor, bendPoints, color]
+      properties:
+        id: { type: string, format: uuid }
+        sourceNodeId: { type: string, format: uuid }
+        targetNodeId: { type: string, format: uuid }
+        label: { type: string, minLength: 1, maxLength: 100 }
+        icon: { type: [string, 'null'], maxLength: 100 }
+        relationshipId:
+          type: [string, 'null']
+          format: uuid
+          description: Optional visible ROS-015 relationship reference. Does not transfer ownership of edge presentation.
+        direction: { type: string, enum: [directed, undirected] }
+        lineStyle: { type: string, enum: [solid, dashed, dotted] }
+        sourceAnchor: { $ref: '#/components/schemas/Anchor' }
+        targetAnchor: { $ref: '#/components/schemas/Anchor' }
+        bendPoints:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/Point' }
+        color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+    TextAnnotation:
+      type: object
+      additionalProperties: false
+      required: [id, kind, text, position, size]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { const: text }
+        text: { type: string, minLength: 1, maxLength: 5000 }
+        position: { $ref: '#/components/schemas/Point' }
+        size: { $ref: '#/components/schemas/NodeSize' }
+    StrokeAnnotation:
+      type: object
+      additionalProperties: false
+      required: [id, kind, points, color, width, opacity]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { const: stroke }
+        points:
+          type: array
+          minItems: 2
+          maxItems: 10000
+          items: { $ref: '#/components/schemas/Point' }
+        color: { type: string, pattern: '^#[0-9A-Fa-f]{6}$' }
+        width: { type: number, minimum: 0.5, maximum: 64 }
+        opacity: { type: number, minimum: 0, maximum: 1 }
+    Annotation:
+      oneOf:
+        - $ref: '#/components/schemas/TextAnnotation'
+        - $ref: '#/components/schemas/StrokeAnnotation'
+      discriminator:
+        propertyName: kind
+        mapping:
+          text: '#/components/schemas/TextAnnotation'
+          stroke: '#/components/schemas/StrokeAnnotation'
+    Viewport:
+      type: object
+      additionalProperties: false
+      required: [x, y, zoom]
+      properties:
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+        zoom: { type: number, minimum: 0.1, maximum: 4 }
+    RelationTreeGraph:
+      type: object
+      additionalProperties: false
+      required: [variantId, nodes, edges, annotations, viewport]
+      properties:
+        variantId: { type: string, format: uuid }
+        nodes:
+          type: array
+          maxItems: 2000
+          items: { $ref: '#/components/schemas/RelationNode' }
+        edges:
+          type: array
+          maxItems: 5000
+          items: { $ref: '#/components/schemas/RelationEdge' }
+        annotations:
+          type: array
+          maxItems: 2000
+          items: { $ref: '#/components/schemas/Annotation' }
+        viewport:
+          oneOf:
+            - $ref: '#/components/schemas/Viewport'
+            - type: 'null'
+    ReplaceGraphRequest:
+      type: object
+      additionalProperties: false
+      required: [nodes, edges, annotations, viewport]
+      properties:
+        nodes:
+          type: array
+          maxItems: 2000
+          items:
+            allOf:
+              - $ref: '#/components/schemas/RelationNode'
+              - type: object
+                properties:
+                  id: { type: [string, 'null'], format: uuid }
+        edges:
+          type: array
+          maxItems: 5000
+          items:
+            allOf:
+              - $ref: '#/components/schemas/RelationEdge'
+              - type: object
+                properties:
+                  id: { type: [string, 'null'], format: uuid }
+        annotations:
+          type: array
+          maxItems: 2000
+          items:
+            oneOf:
+              - allOf:
+                  - $ref: '#/components/schemas/TextAnnotation'
+                  - type: object
+                    properties:
+                      id: { type: [string, 'null'], format: uuid }
+              - allOf:
+                  - $ref: '#/components/schemas/StrokeAnnotation'
+                  - type: object
+                    properties:
+                      id: { type: [string, 'null'], format: uuid }
+        viewport:
+          oneOf:
+            - $ref: '#/components/schemas/Viewport'
+            - type: 'null'
+    RelationTreePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RelationTree' }
+        nextCursor: { type: [string, 'null'] }
+    RelationTreeVariantPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RelationTreeVariant' }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Malformed JSON, UUID or query parameter
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks the required World or Relation Tree capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource missing, deleted or not visible to caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Duplicate active name or invalid lifecycle transition
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current resource version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PayloadTooLarge:
+      description: Graph snapshot exceeds the 5 MiB request limit
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates graph, geometry, reference or lifecycle rules
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Tree store or required authorization, Card, relationship or media dependency unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
