@@ -178,6 +178,8 @@ export interface CoverImage {
 }
 
 export interface ContentBlock {
+	/** Omitted only by legacy resources; treated as version 1. */
+	schemaVersion?: number;
 	id: string;
 	type: string;
 	data: Record<string, unknown>;
@@ -822,3 +824,54 @@ export async function applySystemCardTemplate(
 }
 
 export { emptyCapabilities };
+
+export type CardContentBlockInput = Pick<ContentBlock, 'type' | 'data'> & { schemaVersion: number };
+
+export async function mutateCardContentBlock(
+	worldId: string,
+	cardId: string,
+	operation: 'create' | 'update' | 'reorder',
+	input: CardContentBlockInput | { blockIds: string[] },
+	etag: string,
+	blockId?: string
+): Promise<CardResult> {
+	const suffix =
+		operation === 'reorder'
+			? 'content-block-order'
+			: `content-blocks${blockId ? `/${encodeURIComponent(blockId)}` : ''}`;
+	const result = await request<Card>(
+		`${cardsPath(worldId)}/${encodeURIComponent(cardId)}/${suffix}`,
+		{
+			method: operation === 'create' ? 'POST' : operation === 'update' ? 'PATCH' : 'PUT',
+			headers: { 'if-match': etag },
+			body: JSON.stringify(input)
+		}
+	);
+	return {
+		card: result.data,
+		etag: result.etag,
+		capabilities: readCardCapabilities(result.headers)
+	};
+}
+
+export async function deleteCardContentBlock(
+	worldId: string,
+	cardId: string,
+	blockId: string,
+	etag: string
+): Promise<string> {
+	const result = await request<void>(
+		`${cardsPath(worldId)}/${encodeURIComponent(cardId)}/content-blocks/${encodeURIComponent(blockId)}`,
+		{
+			method: 'DELETE',
+			headers: { 'if-match': etag }
+		}
+	);
+	if (!result.etag)
+		throw new CardApiError(
+			0,
+			'invalid_response',
+			'The service did not return the saved Card version. Reload before retrying.'
+		);
+	return result.etag;
+}

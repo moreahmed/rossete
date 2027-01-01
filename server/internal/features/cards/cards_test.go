@@ -75,6 +75,8 @@ func newCardFixture(t *testing.T) *cardFixture {
 	worldRepo := worlds.NewMemoryRepository()
 	events := &RecordingPublisher{}
 	service := NewService(repo, worldRepo, events)
+	service.SetDocumentAccess(&stubDocumentAccess{})
+	service.SetMediaResolver(&stubMediaResolver{allowed: map[string]bool{cardMediaID: true, cardMissingMediaID: true}})
 	clock := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
 	service.now = func() time.Time {
 		clock = clock.Add(time.Second)

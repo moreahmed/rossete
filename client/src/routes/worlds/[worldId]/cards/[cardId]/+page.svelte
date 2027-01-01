@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CardCoverImage from '#lib/components/cards/CardCoverImage.svelte';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -692,30 +693,7 @@
 						Cover image
 					</h2>
 					{#if cover}
-						<dl class="mt-3 space-y-3 text-sm">
-							<div>
-								<dt class="text-xs text-muted-foreground">Media ID</dt>
-								<dd class="mt-1 font-mono text-xs break-all text-foreground">{cover.mediaId}</dd>
-							</div>
-							<div>
-								<dt class="text-xs text-muted-foreground">Rotation</dt>
-								<dd class="mt-1 text-foreground">{cover.rotation ?? 0}°</dd>
-							</div>
-							{#if cover.crop}
-								<div>
-									<dt class="text-xs text-muted-foreground">Crop</dt>
-									<dd class="mt-1 font-mono text-xs text-foreground">
-										x {cover.crop.x}, y {cover.crop.y}, {cover.crop.width} × {cover.crop.height}
-									</dd>
-								</div>
-							{:else}
-								<p class="text-xs text-muted-foreground">No crop metadata stored.</p>
-							{/if}
-						</dl>
-						<p class="mt-3 text-xs text-subtle">
-							Cards reference existing World media assets. Image binaries are managed by the media
-							subsystem.
-						</p>
+						<div class="mt-3"><CardCoverImage {worldId} {cover} /></div>
 					{:else}
 						<p class="mt-2 text-sm text-muted-foreground">No cover image is set.</p>
 					{/if}

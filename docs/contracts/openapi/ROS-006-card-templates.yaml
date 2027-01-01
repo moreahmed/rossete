@@ -293,6 +293,11 @@ components:
       properties:
         id: { type: string, format: uuid }
         type: { type: string, minLength: 1, maxLength: 100 }
+        schemaVersion:
+          type: integer
+          minimum: 1
+          default: 1
+          description: Version of the shared Card block schema. Legacy payloads may omit this field to use version 1.
         data:
           type: object
           description: Validated against the registered block schema for `type`.

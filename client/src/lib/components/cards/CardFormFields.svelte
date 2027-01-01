@@ -2,13 +2,12 @@
 	import ParentDocumentPicker from '#lib/components/cards/ParentDocumentPicker.svelte';
 	import { onMount } from 'svelte';
 	import { listCards, type Card, type CardType, type ContentBlock } from '#lib/api/cards.ts';
-	import { blockTypeLabel, blockSummary, truncateText } from '#lib/cards/blocks.ts';
+	import { blockTypeLabel, blockSummary, truncateText, canEditBlock } from '#lib/cards/blocks.ts';
 	import { cardErrorText } from '#lib/cards/errors.ts';
 	import { type CardFormValues } from '#lib/cards/form.ts';
 	import { propertyKindLabel } from '#lib/cards/types.ts';
 	import { cardTypeLabel } from '#lib/cards/util.ts';
 	import BlockEditor from '#lib/components/cards/BlockEditor.svelte';
-	import BlockList from '#lib/components/cards/BlockList.svelte';
 	import CardReferencePicker from '#lib/components/cards/CardReferencePicker.svelte';
 	import CoverImagePicker from '#lib/components/cards/CoverImagePicker.svelte';
 	import Modal from '#lib/components/Modal.svelte';
@@ -210,6 +209,14 @@
 		values.aliases = [...values.aliases, ''];
 	}
 
+	function moveAlias(index: number, delta: number) {
+		const target = index + delta;
+		if (disabled || target < 0 || target >= values.aliases.length) return;
+		const next = [...values.aliases];
+		[next[index], next[target]] = [next[target], next[index]];
+		values.aliases = next;
+	}
+
 	function removeAlias(index: number) {
 		values.aliases = values.aliases.filter((_, current) => current !== index);
 	}
@@ -240,10 +247,11 @@
 	function openEditBlock(index: number) {
 		if (disabled) return;
 		const block = values.contentBlocks[index];
-		if (!block) return;
+		if (!block || !canEditBlock(block)) return;
 		blockEditorIndex = index;
 		blockEditorBlock = {
 			id: block.id,
+			schemaVersion: block.schemaVersion,
 			type: block.type,
 			data: { ...block.data }
 		};
@@ -262,13 +270,13 @@
 		clearBlockErrors();
 		if (blockEditorIndex === null) {
 			values.contentBlocks = [...values.contentBlocks, block];
-			blockNotice = 'Content block added.';
+			blockNotice = 'Content block added to draft. Save changes to persist it.';
 		} else {
 			const index = blockEditorIndex;
 			values.contentBlocks = values.contentBlocks.map((current, currentIndex) =>
 				currentIndex === index ? block : current
 			);
-			blockNotice = `Block ${index + 1} updated.`;
+			blockNotice = `Block ${index + 1} updated in draft. Save changes to persist it.`;
 		}
 		closeBlockEditor();
 	}
@@ -460,12 +468,30 @@
 									id={`card-alias-${index}`}
 									type="text"
 									class="rs-control mt-1 w-full px-3 py-2 text-sm"
-									maxlength="200"
+									aria-describedby={errors.aliases ? 'card-aliases-error' : undefined}
 									{disabled}
 									value={alias}
 									oninput={(event) => updateAlias(index, event.currentTarget.value)}
 								/>
 							</div>
+							<button
+								type="button"
+								class="rs-control min-h-9 px-3 text-xs"
+								aria-label={`Move alias ${index + 1} up`}
+								disabled={disabled || index === 0}
+								onclick={() => moveAlias(index, -1)}
+							>
+								Move up
+							</button>
+							<button
+								type="button"
+								class="rs-control min-h-9 px-3 text-xs"
+								aria-label={`Move alias ${index + 1} down`}
+								disabled={disabled || index === values.aliases.length - 1}
+								onclick={() => moveAlias(index, 1)}
+							>
+								Move down
+							</button>
 							<button
 								type="button"
 								class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-60"
@@ -623,119 +649,106 @@
 			<h2 id="card-blocks-heading" class="text-base font-semibold text-foreground">
 				Content blocks
 			</h2>
-			{#if mode === 'edit'}
-				<p class="mt-1 text-sm text-muted-foreground">
-					Content blocks stay in the document block editor and cannot be changed from this Card
-					form. Existing blocks remain visible below.
-				</p>
-			{:else}
-				<p class="mt-1 text-sm text-muted-foreground">
-					Add ordered content blocks. Each block is validated against the registered block registry
-					before the Card is sent to the server.
-				</p>
-			{/if}
+			<p class="mt-1 text-sm text-muted-foreground">
+				Manage ordered Card content blocks in this draft. Save changes to persist them.
+			</p>
 		</div>
 
 		{#if errors.contentBlocks}
 			<p class="text-xs text-danger">{errors.contentBlocks}</p>
 		{/if}
 
-		{#if mode === 'edit'}
-			{#if values.contentBlocks.length === 0}
-				<p class="text-sm text-muted-foreground">No content blocks.</p>
-			{:else}
-				<BlockList blocks={values.contentBlocks} {worldId} />
-			{/if}
+		{#if values.contentBlocks.length === 0}
+			<p class="text-sm text-muted-foreground">No content blocks added yet.</p>
 		{:else}
-			{#if values.contentBlocks.length === 0}
-				<p class="text-sm text-muted-foreground">No content blocks added yet.</p>
-			{:else}
-				<ol class="space-y-2">
-					{#each values.contentBlocks as block, index (block.id)}
-						<li class="rounded-lg border border-border bg-surface-2 p-3">
-							<div class="flex flex-wrap items-start justify-between gap-3">
-								<div class="min-w-0">
-									<p class="text-sm font-medium text-foreground">
-										Block {index + 1} · {blockTypeLabel(block.type)}
-									</p>
-									<p class="mt-1 line-clamp-2 text-xs text-muted-foreground">
-										{truncateText(blockSummary(block), 140) || 'No block content yet.'}
-									</p>
-								</div>
-								<div class="flex flex-wrap items-center gap-1.5">
-									<button
-										type="button"
-										class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
-										aria-label={`Edit block ${index + 1}`}
-										{disabled}
-										onclick={() => openEditBlock(index)}
-									>
-										Edit
-									</button>
-									<button
-										type="button"
-										class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
-										aria-label={`Move block ${index + 1} up`}
-										disabled={disabled || index === 0}
-										onclick={() => moveBlock(index, -1)}
-									>
-										Move up
-									</button>
-									<button
-										type="button"
-										class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
-										aria-label={`Move block ${index + 1} down`}
-										disabled={disabled || index === values.contentBlocks.length - 1}
-										onclick={() => moveBlock(index, 1)}
-									>
-										Move down
-									</button>
-									<button
-										type="button"
-										class="rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-50"
-										aria-label={`Remove block ${index + 1}`}
-										{disabled}
-										onclick={() => removeBlock(index)}
-									>
-										Remove
-									</button>
-								</div>
+			<ol class="space-y-2">
+				{#each values.contentBlocks as block, index (block.id)}
+					<li class="rounded-lg border border-border bg-surface-2 p-3">
+						<div class="flex flex-wrap items-start justify-between gap-3">
+							<div class="min-w-0">
+								<p class="text-sm font-medium text-foreground">
+									Block {index + 1} · {blockTypeLabel(block.type)}
+								</p>
+								{#if !canEditBlock(block)}<p class="mt-1 text-xs text-muted-foreground">
+										Unsupported block type or schema version. Content is preserved read-only.
+									</p>{/if}
+								<p class="mt-1 line-clamp-2 text-xs text-muted-foreground">
+									{truncateText(blockSummary(block), 140) || 'No block content yet.'}
+								</p>
 							</div>
-							{#if errors[`block.${index}`]}
-								<p class="mt-2 text-xs text-danger">{errors[`block.${index}`]}</p>
-							{/if}
-						</li>
-					{/each}
-				</ol>
-			{/if}
+							<div class="flex flex-wrap items-center gap-1.5">
+								<button
+									type="button"
+									class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
+									aria-label={`Edit block ${index + 1}`}
+									disabled={disabled || !canEditBlock(block)}
+									onclick={() => openEditBlock(index)}
+								>
+									Edit
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
+									aria-label={`Move block ${index + 1} up`}
+									disabled={disabled || index === 0}
+									onclick={() => moveBlock(index, -1)}
+								>
+									Move up
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
+									aria-label={`Move block ${index + 1} down`}
+									disabled={disabled || index === values.contentBlocks.length - 1}
+									onclick={() => moveBlock(index, 1)}
+								>
+									Move down
+								</button>
+								<button
+									type="button"
+									class="rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-xs font-medium text-danger hover:bg-danger/20 disabled:opacity-50"
+									aria-label={`Remove block ${index + 1}`}
+									{disabled}
+									onclick={() => removeBlock(index)}
+								>
+									Remove
+								</button>
+							</div>
+						</div>
+						{#if errors[`block.${index}`]}
+							<p class="mt-2 text-xs text-danger">{errors[`block.${index}`]}</p>
+						{/if}
+					</li>
+				{/each}
+			</ol>
+		{/if}
 
-			<div class="flex flex-wrap items-center gap-3">
-				<button
-					type="button"
-					class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
-					disabled={disabled || values.contentBlocks.length >= 100 || blockEditorOpen}
-					onclick={openAddBlock}
-				>
-					Add content block
-				</button>
-				<span class="text-xs text-subtle">
-					{values.contentBlocks.length} of 100 blocks used
-				</span>
-			</div>
+		<div class="flex flex-wrap items-center gap-3">
+			<button
+				type="button"
+				class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover disabled:opacity-50"
+				disabled={disabled || values.contentBlocks.length >= 100 || blockEditorOpen}
+				onclick={openAddBlock}
+			>
+				Add content block
+			</button>
+			<span class="text-xs text-subtle">
+				{values.contentBlocks.length} of 100 blocks used
+			</span>
+		</div>
 
-			{#if blockNotice}
-				<p role="status" class="text-xs text-success">{blockNotice}</p>
-			{/if}
+		{#if blockNotice}
+			<p role="status" class="text-xs text-success">{blockNotice}</p>
+		{/if}
 
-			{#if blockEditorOpen}
-				{#key blockEditorKey}
-					<BlockEditor
-						block={blockEditorBlock}
-						onSave={handleBlockSave}
-						onCancel={closeBlockEditor}
-					/>
-				{/key}
-			{/if}
+		{#if blockEditorOpen}
+			{#key blockEditorKey}
+				<BlockEditor
+					block={blockEditorBlock}
+					onSave={handleBlockSave}
+					onCancel={closeBlockEditor}
+				/>
+			{/key}
 		{/if}
 	</section>
 

@@ -112,9 +112,10 @@ type CoverImage struct {
 
 // ContentBlock is one ordered, registered content block on a Card.
 type ContentBlock struct {
-	ID   string         `json:"id"`
-	Type string         `json:"type"`
-	Data map[string]any `json:"data"`
+	ID            string         `json:"id"`
+	Type          string         `json:"type"`
+	SchemaVersion int            `json:"schemaVersion"`
+	Data          map[string]any `json:"data"`
 }
 
 // Card is the canonical World-scoped Card entity.
@@ -427,15 +428,20 @@ func cloneContentBlocks(blocks []ContentBlock) []ContentBlock {
 	cloned := make([]ContentBlock, len(blocks))
 	for index, block := range blocks {
 		cloned[index] = ContentBlock{
-			ID:   block.ID,
-			Type: block.Type,
-			Data: cloneProperties(block.Data),
+			ID:            block.ID,
+			Type:          block.Type,
+			SchemaVersion: block.SchemaVersion,
+			Data:          cloneProperties(block.Data),
+		}
+		if cloned[index].SchemaVersion == 0 {
+			cloned[index].SchemaVersion = 1
 		}
 	}
 	return cloned
 }
 
 func normalizeCard(card Card) Card {
+	card.ContentBlocks = cloneContentBlocks(card.ContentBlocks)
 	if card.Aliases == nil {
 		card.Aliases = []string{}
 	}
@@ -457,7 +463,6 @@ func cloneCard(card Card) Card {
 	cloned.CoverImage = cloneCoverImage(card.CoverImage)
 	cloned.Aliases = append([]string{}, card.Aliases...)
 	cloned.Properties = cloneProperties(card.Properties)
-	cloned.ContentBlocks = cloneContentBlocks(card.ContentBlocks)
 	cloned.DeletedAt = cloneTimePtr(card.DeletedAt)
 	return cloned
 }

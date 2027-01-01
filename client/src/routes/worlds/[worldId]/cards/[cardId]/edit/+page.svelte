@@ -9,7 +9,6 @@
 		getCard,
 		getCardType,
 		listCardTypes,
-		updateCard,
 		type Card,
 		type CardCapabilities,
 		type CardType
@@ -38,6 +37,7 @@
 		validateCardForm,
 		type CardFormValues
 	} from '#lib/cards/form.ts';
+	import { saveCardChanges } from '#lib/cards/save.ts';
 	import { formatCardTimestamp, stableStringify } from '#lib/cards/util.ts';
 	import CardFormFields from '#lib/components/cards/CardFormFields.svelte';
 
@@ -83,7 +83,6 @@
 			card && card.status === 'active' && !permissionDenied && (capabilities.canUpdate ?? true)
 		)
 	);
-	let originalBlocks = $derived(card?.contentBlocks ?? []);
 
 	function formSnapshot(): CardFormValues {
 		return JSON.parse(JSON.stringify(form)) as CardFormValues;
@@ -363,7 +362,10 @@
 		}
 
 		const patch = buildUpdateCardPatch(form, card, activeType);
-		if (Object.keys(patch).length === 0) {
+		if (
+			Object.keys(patch).length === 0 &&
+			stableStringify(form.contentBlocks) === stableStringify(card.contentBlocks)
+		) {
 			generalError = 'No changes to save. Edit a field before saving.';
 			return;
 		}
@@ -371,7 +373,22 @@
 		saving = true;
 		try {
 			await persistDraft(draftPending);
-			await updateCard(worldId, cardId, patch, capturedEtag);
+			await saveCardChanges({
+				worldId,
+				card,
+				etag: capturedEtag,
+				patch,
+				blocks: formSnapshot().contentBlocks,
+				onConfirmed: async (result, blocks) => {
+					card = result.card;
+					etag = result.etag;
+					capturedEtag = etagForCard(result.card, result.etag);
+					capabilities = mergeCapabilities(capabilities, result.capabilities);
+					form.contentBlocks = blocks;
+					baselineJson = JSON.stringify(cardToForm(result.card));
+					await persistDraft(true);
+				}
+			});
 			draftReady = false;
 			await removeCardDraft(cardEditDraftKey(worldId, cardId));
 			await goto(resolve('/worlds/[worldId]/cards/[cardId]?notice=updated', { worldId, cardId }));
@@ -380,8 +397,7 @@
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
 					activeType?.propertyDefinitions ?? [],
-					form,
-					'edit'
+					form
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {
@@ -658,17 +674,6 @@
 				{worldId}
 				originalCard={card}
 			/>
-
-			<section class="rs-panel space-y-3 p-5" aria-labelledby="edit-blocks-note-heading">
-				<h2 id="edit-blocks-note-heading" class="text-base font-semibold text-foreground">
-					Content blocks are read-only here
-				</h2>
-				<p class="text-sm leading-6 text-muted-foreground">
-					Card field updates cannot change content blocks. Blocks stay in the document-owned block
-					editor and synchronization flow; {originalBlocks.length}
-					{originalBlocks.length === 1 ? 'existing block is' : 'existing blocks are'} retained unchanged.
-				</p>
-			</section>
 
 			<div class="flex flex-wrap items-center gap-2">
 				{#if canUpdate}

@@ -18,7 +18,8 @@
 		"format": "prettier --write .",
 		"test:e2e": "playwright install && playwright test",
 		"test:search": "playwright test --config playwright.search.config.ts",
-		"test": "npm run test:e2e"
+		"test": "npm run test:e2e",
+		"test:card-enrichment": "node --test --test-isolation=none tests/card-enrichment.test.ts && playwright test --config playwright.card-enrichment.config.ts"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",

@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 	"math"
 	"strings"
 	"unicode/utf8"
@@ -11,7 +13,7 @@ import (
 
 const (
 	maxCardNameLength       = 200
-	maxAliasLength          = 200
+	maxAliasLength          = 100
 	maxAliases              = 50
 	maxQueryLength          = 200
 	maxContentBlocks        = 100
@@ -86,7 +88,7 @@ func normalizeAliases(raw []string) ([]string, []FieldError) {
 	}
 	seen := make(map[string]int, len(raw))
 	for index, item := range raw {
-		alias := strings.TrimSpace(item)
+		alias := norm.NFC.String(strings.TrimSpace(item))
 		if alias == "" {
 			fields = append(fields, FieldError{
 				Field:   fmt.Sprintf("aliases[%d]", index),
@@ -101,7 +103,7 @@ func normalizeAliases(raw []string) ([]string, []FieldError) {
 			})
 			continue
 		}
-		key := strings.ToLower(alias)
+		key := aliasKey(alias)
 		if previous, exists := seen[key]; exists {
 			fields = append(fields, FieldError{
 				Field:   fmt.Sprintf("aliases[%d]", index),
@@ -131,6 +133,9 @@ func validateCoverImage(cover *CoverImage) []FieldError {
 	}
 	if cover.Crop != nil {
 		crop := cover.Crop
+		if crop.X == nil || crop.Y == nil || crop.Width == nil || crop.Height == nil {
+			fields = append(fields, FieldError{Field: "coverImage.crop", Message: "Crop requires x, y, width, and height."})
+		}
 		validateRange := func(field string, value *float64, min float64, exclusiveMin bool, max float64) {
 			if value == nil {
 				return
@@ -153,6 +158,20 @@ func validateCoverImage(cover *CoverImage) []FieldError {
 		}
 		if crop.Y != nil && crop.Height != nil && *crop.Y+*crop.Height > 1 {
 			fields = append(fields, FieldError{Field: "coverImage.crop.height", Message: "Crop rectangle exceeds the image bounds."})
+		}
+	}
+	return fields
+}
+
+func aliasKey(value string) string {
+	return cases.Fold().String(norm.NFC.String(strings.TrimSpace(value)))
+}
+
+func validateAliasName(aliases []string, name string) []FieldError {
+	var fields []FieldError
+	for index, alias := range aliases {
+		if aliasKey(alias) == aliasKey(name) {
+			fields = append(fields, FieldError{Field: fmt.Sprintf("aliases[%d]", index), Message: "Alias must differ from the Card name."})
 		}
 	}
 	return fields

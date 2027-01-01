@@ -287,6 +287,8 @@ export function buildBlockData(
 
 export function validateBlock(block: ContentBlock): Record<string, string> {
 	const errors: Record<string, string> = {};
+	if ((block.schemaVersion ?? 1) !== 1)
+		errors.schemaVersion = 'This block version is read-only in this editor.';
 	if (!isUuid(block.id)) errors.id = 'Block ID must be a valid UUID.';
 	const definition = blockTypeDefinition(block.type);
 	if (!definition) {
@@ -363,4 +365,8 @@ export function truncateText(value: string, max = 120): string {
 	const trimmed = value.trim();
 	if (trimmed.length <= max) return trimmed;
 	return `${trimmed.slice(0, max - 1)}…`;
+}
+
+export function canEditBlock(block: ContentBlock): boolean {
+	return Boolean(blockTypeDefinition(block.type)) && (block.schemaVersion ?? 1) === 1;
 }

@@ -124,6 +124,7 @@ export function cardToForm(card: Card): CardFormValues {
 		properties,
 		contentBlocks: (card.contentBlocks ?? []).map((block) => ({
 			id: block.id,
+			schemaVersion: block.schemaVersion,
 			type: block.type,
 			data: cloneDataRecord(block.data)
 		}))
@@ -155,6 +156,7 @@ export function normalizeCardForm(raw: unknown): CardFormValues {
 				)
 				.map((block) => ({
 					id: block.id,
+					schemaVersion: block.schemaVersion,
 					type: block.type,
 					data: cloneDataRecord(block.data)
 				}))
@@ -189,8 +191,19 @@ export function isCardFormPristine(values: CardFormValues): boolean {
 	return values.contentBlocks.length === 0;
 }
 
+// The server remains authoritative for full Unicode case folding.
+function aliasComparisonKey(value: string): string {
+	return value
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/\u00df/g, 'ss')
+		.replace(/\u03c2/g, '\u03c3');
+}
+
 export function cleanAliases(values: CardFormValues): string[] {
-	return values.aliases.map((alias) => alias.trim()).filter((alias) => alias.length > 0);
+	return values.aliases
+		.map((alias) => alias.trim().normalize('NFC'))
+		.filter((alias) => alias.length > 0);
 }
 
 export function validateCardForm(
@@ -260,13 +273,17 @@ export function validateCardForm(
 	}
 	const seenAliases = new Map<string, number>();
 	for (let index = 0; index < values.aliases.length; index += 1) {
-		const alias = values.aliases[index].trim();
+		const alias = values.aliases[index].trim().normalize('NFC');
 		if (!alias) continue;
-		if (alias.length > 200) {
-			errors.aliases = `Alias ${index + 1} must be 200 characters or fewer.`;
+		if ([...alias].length > 100) {
+			errors.aliases = `Alias ${index + 1} must be 100 Unicode characters or fewer.`;
 			break;
 		}
-		const key = alias.toLowerCase();
+		const key = aliasComparisonKey(alias);
+		if (key === aliasComparisonKey(name)) {
+			errors.aliases = `Alias ${index + 1} must differ from the Card name.`;
+			break;
+		}
 		if (seenAliases.has(key)) {
 			errors.aliases = `Alias ${index + 1} duplicates alias ${(seenAliases.get(key) ?? 0) + 1}.`;
 			break;
@@ -352,19 +369,27 @@ export function validateCardForm(
 		}
 	}
 
-	if (mode === 'create') {
-		Object.assign(errors, validateContentBlocks(values.contentBlocks));
-	}
+	Object.assign(
+		errors,
+		validateContentBlocks(
+			values.contentBlocks,
+			mode === 'edit' ? originalCard?.contentBlocks : undefined
+		)
+	);
 
 	return errors;
 }
 
-export function validateContentBlocks(blocks: ContentBlock[]): Record<string, string> {
+export function validateContentBlocks(
+	blocks: ContentBlock[],
+	retained?: ContentBlock[]
+): Record<string, string> {
 	const errors: Record<string, string> = {};
 	if (blocks.length > 100) {
 		errors.contentBlocks = 'A Card may contain at most 100 content blocks.';
 	}
 	blocks.forEach((block, index) => {
+		if (retained?.some((original) => stableStringify(original) === stableStringify(block))) return;
 		const blockErrors = validateBlock(block);
 		const messages = Object.values(blockErrors);
 		if (messages.length > 0) {
@@ -452,6 +477,7 @@ export function buildCreateCardInput(
 		properties: selectedType ? formProperties(values, definitions) : {},
 		contentBlocks: values.contentBlocks.map((block) => ({
 			id: block.id,
+			schemaVersion: block.schemaVersion,
 			type: block.type,
 			data: cloneDataRecord(block.data)
 		}))
@@ -528,8 +554,7 @@ function propertyKeyFromField(field: string): string | null {
 export function mapCardFieldErrors(
 	fieldErrors: FieldError[],
 	definitions: CardPropertyDefinition[],
-	form: CardFormValues,
-	mode: 'create' | 'edit'
+	form: CardFormValues
 ): { mapped: Record<string, string>; unmapped: string[] } {
 	const mapped: Record<string, string> = {};
 	const unmapped: string[] = [];
@@ -575,7 +600,7 @@ export function mapCardFieldErrors(
 			assign('contentBlocks', item.message);
 		} else if (field.startsWith('contentBlocks[')) {
 			const indexMatch = /^contentBlocks\[(\d+)\]/.exec(field);
-			if (mode === 'create' && indexMatch && Number(indexMatch[1]) < form.contentBlocks.length)
+			if (indexMatch && Number(indexMatch[1]) < form.contentBlocks.length)
 				assign(`block.${indexMatch[1]}`, item.message);
 			else unmapped.push(`${field}: ${item.message}`);
 		} else if (field !== 'subtypeId' && CARD_RENDERED_FIELDS.includes(field)) {

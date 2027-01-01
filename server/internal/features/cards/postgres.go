@@ -237,26 +237,25 @@ func (r *PostgresRepository) GetCard(ctx context.Context, worldID, cardID string
 func (r *PostgresRepository) ListCards(ctx context.Context, filter CardListFilter) ([]Card, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+cardColumns+` FROM cards
 		WHERE world_id = $1 AND status = 'active'
-		AND ($2 = '' OR strpos(lower(name), lower($2)) > 0 OR EXISTS (
-			SELECT 1 FROM jsonb_array_elements_text(aliases) alias
-			WHERE strpos(lower(alias), lower($2)) > 0
-		))
-		AND ($3 = '' OR type_id::text = $3)
-		AND ($4 = '' OR parent_document_id::text = $4)
+		AND ($2 = '' OR type_id::text = $2)
+		AND ($3 = '' OR parent_document_id::text = $3)
 		ORDER BY updated_at DESC, id ASC`,
-		normalizeID(filter.WorldID), filter.Query, normalizeID(filter.TypeID), normalizeID(filter.ParentDocumentID))
+		normalizeID(filter.WorldID), normalizeID(filter.TypeID), normalizeID(filter.ParentDocumentID))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	result := make([]Card, 0)
+	query := aliasKey(filter.Query)
 	for rows.Next() {
 		card, err := scanCard(rows)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, card)
+		if cardMatchesQuery(card, query) {
+			result = append(result, card)
+		}
 	}
 	return result, rows.Err()
 }

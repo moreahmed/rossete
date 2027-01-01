@@ -267,3 +267,13 @@ Required tests include Unicode/case-insensitive alias duplicates; alias search a
 2. Confirm alias maximum count/length and whether alias ordering is user-visible.
 3. Confirm whether a Card can be created with no cover and no blocks (this design assumes yes).
 4. Confirm whether Card content blocks are expected to support rich text collaboration; this design assumes ordinary versioned Card mutations, not Yjs collaboration.
+
+## Repository implementation notes
+
+- Card block CRUD and reorder use the ROS-008 routes and the existing Card JSONB storage, version checks, authorization, audit transaction, and change events. Card blocks are independent of document blocks.
+- The enabled version-1 registry retains the existing types: `text`, `note`, `notes`, `media`, `cardReference`, `embed`, `table`, `map`, `canvas`, `timeline`, and `relationTree`. The example types earlier in this design do not add registry entries. Text uses `text` (with legacy `content` accepted for text blocks); media and Card references use `mediaId` and `cardId`; embeds use an HTTP(S) `url`; tables use `rows`; specialized configuration blocks use a `config` object.
+- Legacy Card creation and template payloads may omit `schemaVersion`, which means version 1. New block mutation payloads must supply it. Unsupported versions remain read-only in the editor and survive unrelated changes.
+- The editor saves ordinary Card fields and individual block operations sequentially. Each successful response advances the ETag and retry baseline; a later failure retains the remaining draft and server-assigned IDs. This is not a single transaction across the entire editor save; each API mutation is atomic.
+- Card lookup applies the same NFC normalization and Unicode case folding in the memory and PostgreSQL repositories. PostgreSQL narrows candidates by World, type, and parent, then applies text matching in Go so results do not depend on database locale.
+- Cover preview and Card detail load authenticated media, apply crop before rotation, and show unavailable media with retry controls.
+- Verification commands: `go test ./...` and `go vet ./...` from `server/`; `npm run check` and `npm run test:card-enrichment` from `client/`. The focused client command runs Node regressions and a production-build browser flow against an isolated API fixture. Database-backed integration tests require a configured test database.

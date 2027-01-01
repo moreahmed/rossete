@@ -172,7 +172,7 @@ func (r *MemoryRepository) ListCards(_ context.Context, filter CardListFilter) (
 	defer r.mu.RUnlock()
 
 	worldID := normalizeID(filter.WorldID)
-	query := strings.ToLower(strings.TrimSpace(filter.Query))
+	query := aliasKey(filter.Query)
 	typeID := normalizeID(filter.TypeID)
 	parentDocumentID := normalizeID(filter.ParentDocumentID)
 	result := make([]Card, 0)
@@ -188,19 +188,8 @@ func (r *MemoryRepository) ListCards(_ context.Context, filter CardListFilter) (
 				continue
 			}
 		}
-		if query != "" {
-			matched := strings.Contains(strings.ToLower(card.Name), query)
-			if !matched {
-				for _, alias := range card.Aliases {
-					if strings.Contains(strings.ToLower(alias), query) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				continue
-			}
+		if !cardMatchesQuery(card, query) {
+			continue
 		}
 		result = append(result, cloneCard(card))
 	}
@@ -212,6 +201,20 @@ func (r *MemoryRepository) ListCards(_ context.Context, filter CardListFilter) (
 		return result[i].ID < result[j].ID
 	})
 	return result, nil
+}
+
+// Match in Go so the database and memory stores use the same Unicode NFC and
+// full case folding, independent of the PostgreSQL locale.
+func cardMatchesQuery(card Card, query string) bool {
+	if query == "" || strings.Contains(aliasKey(card.Name), query) {
+		return true
+	}
+	for _, alias := range card.Aliases {
+		if strings.Contains(aliasKey(alias), query) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *MemoryRepository) ListCardsByType(_ context.Context, worldID, typeID string) ([]Card, error) {

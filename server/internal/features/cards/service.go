@@ -179,7 +179,7 @@ func (s *Service) authorizeWorld(ctx context.Context, actor accounts.Principal, 
 
 func (s *Service) canReadDocument(ctx context.Context, actor accounts.Principal, worldID, documentID string) (bool, *ServiceError) {
 	if s.documents == nil {
-		return true, nil
+		return false, unavailable("Document authorization is temporarily unavailable. Try again shortly.")
 	}
 	allowed, err := s.documents.CanReadDocument(ctx, actor, worldID, normalizeID(documentID))
 	if err != nil {
@@ -190,7 +190,7 @@ func (s *Service) canReadDocument(ctx context.Context, actor accounts.Principal,
 
 func (s *Service) canWriteDocument(ctx context.Context, actor accounts.Principal, worldID, documentID string) (bool, *ServiceError) {
 	if s.documents == nil {
-		return true, nil
+		return false, unavailable("Document authorization is temporarily unavailable. Try again shortly.")
 	}
 	allowed, err := s.documents.CanWriteDocument(ctx, actor, worldID, normalizeID(documentID))
 	if err != nil {
@@ -256,7 +256,7 @@ func (s *Service) validateMediaReferenceWithExisting(
 		}
 	}
 	if s.media == nil {
-		return "", nil
+		return "", unavailable("Media lookup is temporarily unavailable. Try again shortly.")
 	}
 	err := s.media.ResolveCardMedia(ctx, worldID, normalizeID(actor.AccountID), mediaID)
 	if err == nil {
@@ -564,6 +564,9 @@ func (s *Service) validateContentBlocks(
 ) ([]ContentBlock, []FieldError, *ServiceError) {
 	fields := make([]FieldError, 0)
 	normalized := make([]ContentBlock, 0, len(blocks))
+	if len(blocks) > 0 && s.blocks == nil {
+		return nil, nil, unavailable("Block registry is temporarily unavailable. Try again shortly.")
+	}
 	if len(blocks) > maxContentBlocks {
 		fields = append(fields, FieldError{
 			Field:   "contentBlocks",
@@ -572,7 +575,16 @@ func (s *Service) validateContentBlocks(
 		return normalized, fields, nil
 	}
 	seenIDs := make(map[string]int, len(blocks))
+	if payload, err := json.Marshal(blocks); err != nil || len(payload) > 256*1024 {
+		return nil, []FieldError{{Field: "contentBlocks", Message: "Content blocks must be at most 256 KiB."}}, nil
+	}
 	for index, block := range blocks {
+		if block.SchemaVersion == 0 {
+			block.SchemaVersion = 1
+		}
+		if block.SchemaVersion != 1 {
+			fields = append(fields, formatBlockError(index, FieldError{Field: "schemaVersion", Message: "Content block schema version is not supported."}))
+		}
 		prefix := "contentBlocks[" + strconv.Itoa(index) + "]"
 		block.ID = normalizeID(block.ID)
 		if !validateUUID(block.ID) {
@@ -724,6 +736,7 @@ func (s *Service) CreateCard(ctx context.Context, actor accounts.Principal, worl
 	}
 	aliases, aliasErrors := normalizeAliases(req.Aliases)
 	fieldErrors = append(fieldErrors, aliasErrors...)
+	fieldErrors = append(fieldErrors, validateAliasName(aliases, name)...)
 
 	var typeID *string
 	var cardType CardType
@@ -1084,6 +1097,9 @@ func (s *Service) UpdateCard(ctx context.Context, actor accounts.Principal, worl
 			updated.Aliases = aliases
 			changed = append(changed, "aliases")
 		}
+	}
+	if req.AliasesSet || req.Name != nil {
+		fieldErrors = append(fieldErrors, validateAliasName(updated.Aliases, updated.Name)...)
 	}
 	if req.ParentDocumentIDSet {
 		if req.ParentDocumentID == nil {

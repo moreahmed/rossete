@@ -6,7 +6,7 @@
 		type CardFormValues,
 		type CoverRotation
 	} from '#lib/cards/form.ts';
-	import MediaImage from '#lib/components/media/MediaImage.svelte';
+	import CardCoverImage from '#lib/components/cards/CardCoverImage.svelte';
 	import MediaPicker from '#lib/components/media/MediaPicker.svelte';
 
 	interface Props {
@@ -26,26 +26,6 @@
 	let previewRetry = $state(0);
 
 	let pickerOpen = $state(false);
-
-	let previewRotation = $derived(normalizeCoverRotation(values.coverRotation));
-	let cropRect = $derived.by(() => {
-		if (!values.coverCropEnabled) return null;
-		const clamp = (raw: string, fallback: number): number => {
-			const parsed = Number(raw);
-			if (!Number.isFinite(parsed)) return fallback;
-			return Math.min(1, Math.max(0, parsed));
-		};
-		const x = clamp(values.coverCropX, 0);
-		const y = clamp(values.coverCropY, 0);
-		const width = clamp(values.coverCropWidth, 1);
-		const height = clamp(values.coverCropHeight, 1);
-		return {
-			left: x * 100,
-			top: y * 100,
-			width: Math.max(0, Math.min(width, 1 - x)) * 100,
-			height: Math.max(0, Math.min(height, 1 - y)) * 100
-		};
-	});
 
 	function describedBy(...ids: (string | false | null | undefined)[]): string | undefined {
 		const present = ids.filter((value): value is string => Boolean(value));
@@ -171,27 +151,27 @@
 
 		{#if values.coverMediaId}
 			<div class="space-y-2">
-				<div
-					class="relative mx-auto flex aspect-video w-full max-w-sm items-center justify-center overflow-hidden rounded-lg border border-border bg-surface-2"
-				>
+				<div class="mx-auto w-full max-w-sm">
 					{#key previewRetry}
-						<MediaImage
+						<CardCoverImage
 							{worldId}
-							mediaId={values.coverMediaId}
-							variant="original"
-							alt="Cover preview"
-							imgClass="max-h-full max-w-full object-contain"
-							imgStyle={`transform: rotate(${previewRotation}deg);`}
-							fallbackClass="flex h-full w-full items-center justify-center p-3 text-center text-xs text-muted-foreground"
-							retryable={true}
+							asset={previewAsset}
+							cover={{
+								mediaId: values.coverMediaId,
+								rotation: values.coverRotation,
+								...(values.coverCropEnabled
+									? {
+											crop: {
+												x: Number(values.coverCropX),
+												y: Number(values.coverCropY),
+												width: Number(values.coverCropWidth),
+												height: Number(values.coverCropHeight)
+											}
+										}
+									: {})
+							}}
 						/>
 					{/key}
-					{#if cropRect && previewAsset}
-						<div
-							class="pointer-events-none absolute border border-white/80"
-							style={`left: ${cropRect.left}%; top: ${cropRect.top}%; width: ${cropRect.width}%; height: ${cropRect.height}%; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);`}
-						></div>
-					{/if}
 				</div>
 				{#if previewLoading}
 					<p role="status" class="text-xs text-subtle">Loading cover preview…</p>

@@ -484,10 +484,16 @@ components:
           enum: [0, 90, 180, 270]
     ContentBlock:
       type: object
+      additionalProperties: false
       required: [id, type, data]
       properties:
         id: { type: string, format: uuid }
         type: { type: string, minLength: 1, maxLength: 100 }
+        schemaVersion:
+          type: integer
+          minimum: 1
+          default: 1
+          description: Explicit on canonical Card responses. Legacy creation payloads may omit this field to use version 1. Card block mutations follow ROS-008.
         data:
           type: object
           description: Validated against the registered block schema for `type`.
@@ -554,7 +560,7 @@ components:
         aliases:
           type: array
           maxItems: 50
-          items: { type: string, minLength: 1, maxLength: 200 }
+          items: { type: string, minLength: 1, maxLength: 100 }
         typeId:
           type: [string, 'null']
           format: uuid
@@ -577,14 +583,14 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
-      description: Partial merge-patch; contentBlocks remain managed by the document block subsystem.
+      description: Partial merge-patch; Card contentBlocks are managed through the Card block operations in ROS-008-card-enrichment.yaml, independently of document blocks.
       properties:
         parentDocumentId: { type: [string, 'null'], format: uuid }
         name: { type: string, minLength: 1, maxLength: 200 }
         aliases:
           type: array
           maxItems: 50
-          items: { type: string, minLength: 1, maxLength: 200 }
+          items: { type: string, minLength: 1, maxLength: 100 }
         typeId:
           type: [string, 'null']
           format: uuid

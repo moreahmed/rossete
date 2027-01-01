@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { ContentBlock } from '#lib/api/cards.ts';
-	import { blockDataString, blockSummary, blockTypeLabel } from '#lib/cards/blocks.ts';
+	import {
+		blockDataString,
+		blockSummary,
+		blockTypeLabel,
+		canEditBlock
+	} from '#lib/cards/blocks.ts';
 	import type { CardReferenceInfo } from '#lib/cards/form.ts';
 
 	interface Props {
@@ -58,7 +63,11 @@
 					</span>
 				</div>
 				<div class="mt-3 text-sm leading-6 text-foreground">
-					{#if block.type === 'text' || block.type === 'note' || block.type === 'notes'}
+					{#if !canEditBlock(block)}
+						<p class="text-muted-foreground">
+							Unsupported block type or schema version. This block is preserved read-only.
+						</p>
+					{:else if block.type === 'text' || block.type === 'note' || block.type === 'notes'}
 						<p class="whitespace-pre-wrap">
 							{blockDataString(block.data?.text ?? block.data?.content)}
 						</p>

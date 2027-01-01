@@ -521,8 +521,7 @@
 				const { mapped, unmapped } = mapCardFieldErrors(
 					error.fieldErrors,
 					activeType?.propertyDefinitions ?? [],
-					form,
-					'create'
+					form
 				);
 				errors = mapped;
 				if (isCardConflict(error)) {

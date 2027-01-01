@@ -35,6 +35,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/worlds/{worldId}/cards/{cardId}", h.withAuthenticated(h.getCard))
 	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/cards/{cardId}", h.withAuthenticated(h.updateCard))
 	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/cards/{cardId}", h.withAuthenticated(h.deleteCard))
+	mux.HandleFunc("POST /api/v1/worlds/{worldId}/cards/{cardId}/content-blocks", h.withAuthenticated(h.mutateContentBlock))
+	mux.HandleFunc("PATCH /api/v1/worlds/{worldId}/cards/{cardId}/content-blocks/{blockId}", h.withAuthenticated(h.mutateContentBlock))
+	mux.HandleFunc("DELETE /api/v1/worlds/{worldId}/cards/{cardId}/content-blocks/{blockId}", h.withAuthenticated(h.mutateContentBlock))
+	mux.HandleFunc("PUT /api/v1/worlds/{worldId}/cards/{cardId}/content-block-order", h.withAuthenticated(h.mutateContentBlock))
 	mux.HandleFunc("GET /api/v1/worlds/{worldId}/card-types", h.withAuthenticated(h.listCardTypes))
 	mux.HandleFunc("POST /api/v1/worlds/{worldId}/card-types", h.withAuthenticated(h.createCardType))
 	mux.HandleFunc("GET /api/v1/worlds/{worldId}/card-types/{typeId}", h.withAuthenticated(h.getCardType))
@@ -901,14 +905,25 @@ func parseContentBlocksField(raw json.RawMessage, fieldErrors *[]FieldError) ([]
 			ok = false
 			continue
 		}
-		allowed := map[string]struct{}{"id": {}, "type": {}, "data": {}}
+		allowed := map[string]struct{}{"id": {}, "type": {}, "schemaVersion": {}, "data": {}}
 		for key := range object {
 			if _, exists := allowed[key]; !exists {
 				*fieldErrors = append(*fieldErrors, FieldError{Field: prefix + "." + key, Message: "Unknown field."})
 				ok = false
 			}
 		}
-		block := ContentBlock{}
+		block := ContentBlock{SchemaVersion: 1}
+		if rawVersion, exists := object["schemaVersion"]; exists {
+			if value, parsed := parseIntField(rawVersion, prefix+".schemaVersion", fieldErrors); parsed {
+				block.SchemaVersion = value
+			} else {
+				ok = false
+			}
+			if block.SchemaVersion < 1 {
+				*fieldErrors = append(*fieldErrors, FieldError{Field: prefix + ".schemaVersion", Message: "Schema version must be positive."})
+				ok = false
+			}
+		}
 		if rawID, exists := object["id"]; exists {
 			if value, parsed := parseStringField(rawID, prefix+".id", fieldErrors); parsed {
 				block.ID = value

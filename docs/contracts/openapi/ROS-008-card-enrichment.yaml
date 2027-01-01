@@ -221,12 +221,14 @@ components:
         schemaVersion: { type: integer, minimum: 1 }
         data: { type: object, description: Validated against the registered type and schemaVersion. }
     CardContentBlock:
-      allOf:
-        - $ref: '#/components/schemas/CardContentBlockInput'
-        - type: object
-          required: [id]
-          properties:
-            id: { type: string, format: uuid }
+      type: object
+      additionalProperties: false
+      required: [id, type, schemaVersion, data]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        schemaVersion: { type: integer, minimum: 1 }
+        data: { type: object, description: Validated against the registered type and schemaVersion. }
     CardEnrichmentProjection:
       type: object
       description: Enrichment projection only; full canonical Card schema is defined by ROS-004-cards.yaml.

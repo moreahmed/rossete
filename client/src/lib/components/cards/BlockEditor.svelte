@@ -50,7 +50,7 @@
 		}
 		errors = nextErrors;
 		if (Object.keys(nextErrors).length > 0) return;
-		onSave({ id: blockId, type: selectedType, data: built.data });
+		onSave({ id: blockId, type: selectedType, schemaVersion: 1, data: built.data });
 	}
 
 	function describedBy(...ids: (string | false | null | undefined)[]): string | undefined {
