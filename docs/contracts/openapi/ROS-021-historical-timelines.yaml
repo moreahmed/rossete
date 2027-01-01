@@ -1,0 +1,745 @@
+openapi: 3.1.0
+info:
+  title: Rossete Historical Timelines API
+  version: 1.0.0
+  description: >-
+    World-scoped historical Timelines with configurable calendars, linear or
+    cyclical time, Eras, Ages, Events, and links to canonical World Cards.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Timelines
+  - name: Calendar presets
+paths:
+  /worlds/{worldId}/timelines:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Timelines]
+      operationId: listTimelines
+      summary: List active Timelines in a World
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Timeline page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelinePage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Timelines]
+      operationId: createTimeline
+      summary: Create a Timeline
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTimelineRequest' }
+      responses:
+        '201':
+          description: Timeline created
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Timeline' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/timelines/{timelineId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TimelineId'
+    get:
+      tags: [Timelines]
+      operationId: getTimeline
+      summary: Get Timeline metadata, calendar snapshot, and Eras
+      responses:
+        '200':
+          description: Timeline
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Timeline' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Timelines]
+      operationId: updateTimeline
+      summary: Update Timeline metadata, time mode, or calendar snapshot
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateTimelineRequest' }
+      responses:
+        '200':
+          description: Updated Timeline
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Timeline' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Timelines]
+      operationId: deleteTimeline
+      summary: Soft-remove a Timeline
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Timeline removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/timelines/{timelineId}/entries:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TimelineId'
+    get:
+      tags: [Timelines]
+      operationId: listTimelineEntries
+      summary: List Ages and Events in chronological order
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: kind
+          in: query
+          schema: { type: string, enum: [age, event] }
+        - name: eraId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          description: Structured TimelineDate JSON encoded as a query value.
+          schema: { type: string, maxLength: 512 }
+        - name: to
+          in: query
+          description: Structured TimelineDate JSON encoded as a query value.
+          schema: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: Chronological entry page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEntryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Timelines]
+      operationId: createTimelineEntry
+      summary: Create an Age or Event
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTimelineEntryRequest' }
+      responses:
+        '201':
+          description: Entry created
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEntry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/timelines/{timelineId}/entries/{entryId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TimelineId'
+      - $ref: '#/components/parameters/EntryId'
+    get:
+      tags: [Timelines]
+      operationId: getTimelineEntry
+      summary: Get an Age or Event
+      responses:
+        '200':
+          description: Timeline entry
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEntry' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Timelines]
+      operationId: updateTimelineEntry
+      summary: Update an Age or Event
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateTimelineEntryRequest' }
+      responses:
+        '200':
+          description: Updated entry
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TimelineEntry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Timelines]
+      operationId: deleteTimelineEntry
+      summary: Soft-remove an Age or Event
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Entry removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/timelines/{timelineId}/eras:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/TimelineId'
+    put:
+      tags: [Timelines]
+      operationId: replaceTimelineEras
+      summary: Replace Era definitions atomically
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [eras]
+              properties:
+                eras:
+                  type: array
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/UpsertEra' }
+      responses:
+        '200':
+          description: Updated Era definitions
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eras]
+                properties:
+                  eras:
+                    type: array
+                    items: { $ref: '#/components/schemas/Era' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/calendar-presets:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Calendar presets]
+      operationId: listCalendarPresets
+      summary: List built-in and World-owned calendar presets
+      responses:
+        '200':
+          description: Calendar presets
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/CalendarPreset' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Calendar presets]
+      operationId: createCalendarPreset
+      summary: Create a reusable World calendar preset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CalendarPresetRequest' }
+      responses:
+        '201':
+          description: Preset created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CalendarPreset' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/calendar-presets/{presetId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/PresetId'
+    patch:
+      tags: [Calendar presets]
+      operationId: updateCalendarPreset
+      summary: Update a World-owned calendar preset
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/CalendarPresetRequest' }
+      responses:
+        '200':
+          description: Updated preset
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CalendarPreset' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Calendar presets]
+      operationId: deleteCalendarPreset
+      summary: Remove a World-owned preset (does not affect existing snapshots)
+      responses:
+        '204': { description: Preset removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TimelineId:
+      name: timelineId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    EntryId:
+      name: entryId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PresetId:
+      name: presetId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: [string, 'null'], maxLength: 2048 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag from the latest Timeline or entry representation.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, format: uuid }
+  headers:
+    ETag:
+      description: Resource version for optimistic concurrency.
+      schema: { type: string }
+  schemas:
+    TimeMode:
+      type: string
+      enum: [linear, cyclical]
+    DatePrecision:
+      type: string
+      enum: [year, month, day, hour]
+    CalendarMonth:
+      type: object
+      additionalProperties: false
+      required: [name, days]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 50 }
+        days: { type: integer, minimum: 1, maximum: 999 }
+    CalendarSnapshot:
+      type: object
+      additionalProperties: false
+      required: [kind, name, months, hoursPerDay]
+      properties:
+        kind: { type: string, enum: [earth, generic, custom] }
+        presetId: { type: [string, 'null'], format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        months:
+          type: array
+          minItems: 1
+          maxItems: 24
+          items: { $ref: '#/components/schemas/CalendarMonth' }
+        hoursPerDay: { type: integer, minimum: 1, maximum: 1000 }
+        leapYearRule:
+          type: [string, 'null']
+          enum: [gregorian, null]
+    CalendarPreset:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, calendar, builtIn, version]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: [string, 'null'], format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+        builtIn: { type: boolean }
+        version: { type: integer, minimum: 1 }
+    CalendarPresetRequest:
+      type: object
+      additionalProperties: false
+      required: [name, calendar]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+    Era:
+      type: object
+      additionalProperties: false
+      required: [id, timelineId, name, startYear, endYear, position]
+      properties:
+        id: { type: string, format: uuid }
+        timelineId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        startYear: { type: integer, minimum: -999999, maximum: 999999 }
+        endYear: { type: integer, minimum: -999999, maximum: 999999 }
+        suffix: { type: [string, 'null'], maxLength: 32 }
+        position: { type: integer, minimum: 0 }
+    UpsertEra:
+      type: object
+      additionalProperties: false
+      required: [name, startYear, endYear, position]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        startYear: { type: integer, minimum: -999999, maximum: 999999 }
+        endYear: { type: integer, minimum: -999999, maximum: 999999 }
+        suffix: { type: [string, 'null'], maxLength: 32 }
+        position: { type: integer, minimum: 0 }
+    TimelineDate:
+      type: object
+      additionalProperties: false
+      required: [year, precision]
+      properties:
+        eraId: { type: [string, 'null'], format: uuid }
+        year: { type: integer, minimum: -999999, maximum: 999999 }
+        month: { type: [integer, 'null'], minimum: 1, maximum: 24 }
+        day: { type: [integer, 'null'], minimum: 1, maximum: 999 }
+        hour: { type: [integer, 'null'], minimum: 0, maximum: 999 }
+        precision: { $ref: '#/components/schemas/DatePrecision' }
+    Timeline:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, description, timeMode, calendar, eras, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        timeMode: { $ref: '#/components/schemas/TimeMode' }
+        calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+        eras:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Era' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+    CreateTimelineRequest:
+      type: object
+      additionalProperties: false
+      required: [name, timeMode, calendar]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        timeMode: { $ref: '#/components/schemas/TimeMode' }
+        calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+        eras:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/UpsertEra' }
+    UpdateTimelineRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        timeMode: { $ref: '#/components/schemas/TimeMode' }
+        calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+    TimelineEntry:
+      oneOf:
+        - $ref: '#/components/schemas/Age'
+        - $ref: '#/components/schemas/Event'
+      discriminator:
+        propertyName: kind
+        mapping:
+          age: '#/components/schemas/Age'
+          event: '#/components/schemas/Event'
+    TimelineEntryBase:
+      type: object
+      required: [id, timelineId, kind, name, description, imageMediaId, color, icon, cardIds, displayOrder, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        timelineId: { type: string, format: uuid }
+        kind: { type: string, enum: [age, event] }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        imageMediaId: { type: [string, 'null'], format: uuid }
+        color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+        icon: { type: [string, 'null'], maxLength: 100 }
+        cardIds:
+          type: array
+          uniqueItems: true
+          maxItems: 100
+          items: { type: string, format: uuid }
+        displayOrder: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+    Age:
+      allOf:
+        - $ref: '#/components/schemas/TimelineEntryBase'
+        - type: object
+          required: [startDate, endDate]
+          properties:
+            kind: { const: age }
+            startDate: { $ref: '#/components/schemas/TimelineDate' }
+            endDate: { $ref: '#/components/schemas/TimelineDate' }
+    Event:
+      allOf:
+        - $ref: '#/components/schemas/TimelineEntryBase'
+        - type: object
+          required: [date]
+          properties:
+            kind: { const: event }
+            date: { $ref: '#/components/schemas/TimelineDate' }
+    CreateTimelineEntryRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, name, startDate, endDate]
+          properties:
+            kind: { const: age }
+            name: { type: string, minLength: 1, maxLength: 200 }
+            description: { type: [string, 'null'], maxLength: 10000 }
+            startDate: { $ref: '#/components/schemas/TimelineDate' }
+            endDate: { $ref: '#/components/schemas/TimelineDate' }
+            imageMediaId: { type: [string, 'null'], format: uuid }
+            color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+            icon: { type: [string, 'null'], maxLength: 100 }
+            cardIds:
+              type: array
+              uniqueItems: true
+              maxItems: 100
+              items: { type: string, format: uuid }
+            displayOrder: { type: integer, minimum: 0, default: 0 }
+        - type: object
+          additionalProperties: false
+          required: [kind, name, date]
+          properties:
+            kind: { const: event }
+            name: { type: string, minLength: 1, maxLength: 200 }
+            description: { type: [string, 'null'], maxLength: 10000 }
+            date: { $ref: '#/components/schemas/TimelineDate' }
+            imageMediaId: { type: [string, 'null'], format: uuid }
+            color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+            icon: { type: [string, 'null'], maxLength: 100 }
+            cardIds:
+              type: array
+              uniqueItems: true
+              maxItems: 100
+              items: { type: string, format: uuid }
+            displayOrder: { type: integer, minimum: 0, default: 0 }
+    UpdateTimelineEntryRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        startDate: { $ref: '#/components/schemas/TimelineDate' }
+        endDate: { $ref: '#/components/schemas/TimelineDate' }
+        date: { $ref: '#/components/schemas/TimelineDate' }
+        imageMediaId: { type: [string, 'null'], format: uuid }
+        color: { type: [string, 'null'], pattern: '^#[0-9A-Fa-f]{6}$' }
+        icon: { type: [string, 'null'], maxLength: 100 }
+        cardIds:
+          type: array
+          uniqueItems: true
+          maxItems: 100
+          items: { type: string, format: uuid }
+        displayOrder: { type: integer, minimum: 0 }
+    TimelinePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Timeline' }
+        nextCursor: { type: [string, 'null'] }
+    TimelineEntryPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TimelineEntry' }
+        nextCursor: { type: [string, 'null'] }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Invalid request syntax or parameters
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks the required World, timeline, or document capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource missing, deleted, or not visible to caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Duplicate resource or incompatible calendar/Era change
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current resource version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates calendar, date, World, or lifecycle rules
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Timeline store or required authorization, Card, document, or media dependency unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
