@@ -1,0 +1,509 @@
+openapi: 3.1.0
+info:
+  title: Rossete Infinite Canvas API
+  version: 1.0.0
+  description: >-
+    ROS-024 owns World-scoped Infinite Canvas resources and their canonical
+    scene snapshots. Cards and media are referenced by stable same-World IDs;
+    they are not copied into Canvas data. Document embeds are ROS-010
+    provider blocks containing a reference to a Canvas.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Canvases
+    description: World-scoped Canvas lifecycle and metadata.
+  - name: Canvas scenes
+    description: Versioned, atomic scene snapshots.
+paths:
+  /worlds/{worldId}/canvases:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+    get:
+      tags: [Canvases]
+      operationId: listCanvases
+      summary: List active Canvases in a World
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: q
+          in: query
+          description: Optional case-insensitive name search.
+          schema: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Active Canvases visible to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CanvasList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Canvases]
+      operationId: createCanvas
+      summary: Create a Canvas and its empty scene
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCanvasRequest' }
+      responses:
+        '201':
+          description: Canvas and initial empty scene created atomically.
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+            ETag: { $ref: '#/components/headers/MetadataETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Canvas' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/canvases/{canvasId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CanvasId'
+    get:
+      tags: [Canvases]
+      operationId: getCanvas
+      summary: Get Canvas metadata
+      responses:
+        '200':
+          description: Canonical Canvas metadata.
+          headers:
+            ETag: { $ref: '#/components/headers/MetadataETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Canvas' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Canvases]
+      operationId: updateCanvas
+      summary: Update Canvas metadata
+      parameters:
+        - $ref: '#/components/parameters/IfMatchMetadata'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateCanvasRequest' }
+      responses:
+        '200':
+          description: Updated Canvas metadata.
+          headers:
+            ETag: { $ref: '#/components/headers/MetadataETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Canvas' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Canvases]
+      operationId: archiveCanvas
+      summary: Soft-delete a Canvas
+      parameters:
+        - $ref: '#/components/parameters/IfMatchMetadata'
+      responses:
+        '204':
+          description: Canvas archived; embeds remain as references and render unavailable.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/canvases/{canvasId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CanvasId'
+    post:
+      tags: [Canvases]
+      operationId: restoreCanvas
+      summary: Restore an archived Canvas
+      parameters:
+        - $ref: '#/components/parameters/IfMatchMetadata'
+      responses:
+        '200':
+          description: Restored Canvas metadata.
+          headers:
+            ETag: { $ref: '#/components/headers/MetadataETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Canvas' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/canvases/{canvasId}/scene:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CanvasId'
+    get:
+      tags: [Canvas scenes]
+      operationId: getCanvasScene
+      summary: Get the canonical Canvas scene
+      responses:
+        '200':
+          description: Canonical scene snapshot.
+          headers:
+            ETag: { $ref: '#/components/headers/SceneETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CanvasScene' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    put:
+      tags: [Canvas scenes]
+      operationId: replaceCanvasScene
+      summary: Atomically replace the Canvas scene snapshot
+      description: >-
+        This is a complete snapshot replacement, not a partial patch. Existing
+        element/group IDs are stable. New elements may omit IDs and receive
+        server IDs. Omitted existing elements are removed. The server validates
+        all elements, groups, references, limits, and the full payload before
+        committing. No truncation or partial persistence is permitted.
+      parameters:
+        - $ref: '#/components/parameters/IfMatchScene'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceCanvasSceneRequest' }
+      responses:
+        '200':
+          description: Canonical persisted scene and new scene version.
+          headers:
+            ETag: { $ref: '#/components/headers/SceneETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CanvasScene' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CanvasId:
+      name: canvasId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor returned by the previous page.
+      schema: { type: string, minLength: 1 }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-generated UUID reused for retries of one logical create.
+      schema: { type: string, format: uuid }
+    IfMatchMetadata:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag returned for Canvas metadata.
+      schema: { type: string, minLength: 1 }
+    IfMatchScene:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag returned for the current Canvas scene.
+      schema: { type: string, minLength: 1 }
+  headers:
+    Location:
+      description: Canonical URL of the created Canvas.
+      schema: { type: string, format: uri-reference }
+    MetadataETag:
+      description: Strong ETag for Canvas metadata.
+      schema: { type: string }
+    SceneETag:
+      description: Strong ETag for the Canvas scene snapshot.
+      schema: { type: string }
+  schemas:
+    Canvas:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, description, createdBy, updatedBy, createdAt, updatedAt, metadataVersion, sceneVersion]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        createdBy: { type: string, format: uuid }
+        updatedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        metadataVersion: { type: integer, minimum: 1 }
+        sceneVersion: { type: integer, minimum: 1 }
+    CanvasList:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Canvas' }
+        nextCursor: { type: [string, 'null'] }
+    CreateCanvasRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+    UpdateCanvasRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+    CanvasScene:
+      type: object
+      additionalProperties: false
+      required: [canvasId, schemaVersion, sceneVersion, elements, groups, viewport]
+      properties:
+        canvasId: { type: string, format: uuid }
+        schemaVersion: { type: integer, minimum: 1 }
+        sceneVersion: { type: integer, minimum: 1 }
+        elements:
+          type: array
+          maxItems: 2000
+          items: { $ref: '#/components/schemas/CanvasElement' }
+        groups:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/CanvasGroup' }
+        viewport: { $ref: '#/components/schemas/CanvasViewport' }
+    ReplaceCanvasSceneRequest:
+      allOf:
+        - $ref: '#/components/schemas/CanvasScene'
+      description: Full desired scene. The sceneVersion is the current base version; the server increments it on successful persistence.
+    CanvasElement:
+      type: object
+      additionalProperties: false
+      required: [id, type, x, y]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [card, image, text, shape, frame, draw] }
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+        width: { type: number, exclusiveMinimum: 0, maximum: 20000 }
+        height: { type: number, exclusiveMinimum: 0, maximum: 20000 }
+        rotation: { type: number, minimum: -360, maximum: 360, default: 0 }
+        locked: { type: boolean, default: false }
+        card:
+          $ref: '#/components/schemas/CardElementData'
+        image:
+          $ref: '#/components/schemas/ImageElementData'
+        text:
+          $ref: '#/components/schemas/TextElementData'
+        shape:
+          $ref: '#/components/schemas/ShapeElementData'
+        frame:
+          $ref: '#/components/schemas/FrameElementData'
+        draw:
+          $ref: '#/components/schemas/DrawElementData'
+    CardElementData:
+      type: object
+      additionalProperties: false
+      required: [cardId]
+      properties:
+        cardId: { type: string, format: uuid }
+        displayMode: { type: string, enum: [compact, card], default: card }
+        labelOverride: { type: [string, 'null'], maxLength: 200 }
+    ImageElementData:
+      type: object
+      additionalProperties: false
+      required: [mediaId]
+      properties:
+        mediaId: { type: string, format: uuid }
+        altText: { type: string, maxLength: 1000 }
+        crop:
+          type: object
+          additionalProperties: false
+          properties:
+            x: { type: number, minimum: 0, maximum: 1 }
+            y: { type: number, minimum: 0, maximum: 1 }
+            width: { type: number, exclusiveMinimum: 0, maximum: 1 }
+            height: { type: number, exclusiveMinimum: 0, maximum: 1 }
+    TextElementData:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string, minLength: 1, maxLength: 20000 }
+        fontSize: { type: number, minimum: 8, maximum: 144, default: 16 }
+        align: { type: string, enum: [left, center, right], default: left }
+        color: { $ref: '#/components/schemas/Color' }
+    ShapeElementData:
+      type: object
+      additionalProperties: false
+      required: [shapeKind]
+      properties:
+        shapeKind: { type: string, enum: [rectangle, ellipse, line] }
+        fill: { $ref: '#/components/schemas/Color' }
+        stroke: { $ref: '#/components/schemas/Color' }
+        strokeWidth: { type: number, minimum: 0, maximum: 64, default: 1 }
+    FrameElementData:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        background: { $ref: '#/components/schemas/Color' }
+        border: { $ref: '#/components/schemas/Color' }
+    DrawElementData:
+      type: object
+      additionalProperties: false
+      required: [points, color, width, opacity]
+      properties:
+        points:
+          type: array
+          minItems: 2
+          maxItems: 20000
+          items: { $ref: '#/components/schemas/Point' }
+        color: { $ref: '#/components/schemas/Color' }
+        width: { type: number, minimum: 0.5, maximum: 64 }
+        opacity: { type: number, minimum: 0, maximum: 1 }
+    Point:
+      type: object
+      additionalProperties: false
+      required: [x, y]
+      properties:
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+    CanvasGroup:
+      type: object
+      additionalProperties: false
+      required: [id, name, childIds]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 200 }
+        childIds:
+          type: array
+          minItems: 1
+          maxItems: 2000
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+        width: { type: number, exclusiveMinimum: 0, maximum: 20000 }
+        height: { type: number, exclusiveMinimum: 0, maximum: 20000 }
+    CanvasViewport:
+      type: object
+      additionalProperties: false
+      required: [x, y, zoom]
+      properties:
+        x: { type: number, minimum: -1000000, maximum: 1000000 }
+        y: { type: number, minimum: -1000000, maximum: 1000000 }
+        zoom: { type: number, minimum: 0.05, maximum: 8 }
+    Color:
+      type: string
+      pattern: '^#[0-9A-Fa-f]{6}$'
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Malformed request, invalid UUID, or invalid query parameter.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unauthorized:
+      description: Missing authentication or inactive account.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Caller lacks the required World, Canvas, or effective document capability.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Resource missing, cross-World, archived where not requested, or not visible to caller.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Duplicate active Canvas name or invalid lifecycle transition.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PreconditionFailed:
+      description: If-Match does not match the current metadata or scene version.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unprocessable:
+      description: Valid JSON that violates scene schema, bounds, group topology, reference, or size rules.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unavailable:
+      description: Database, authorization, Card, or Media dependency temporarily unavailable.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
