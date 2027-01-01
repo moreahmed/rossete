@@ -187,6 +187,18 @@ List endpoints use opaque cursor pagination, bounded limits (1–100), stable or
 - A Timeline may be embedded in multiple documents. Updates are visible through every authorized reference.
 - Coordinate the exact config validation and editor UI with the ROS-010 owner; do not silently change the ROS-010 contract as part of this feature.
 
+### Implementation handoff
+
+The architect-approved version-1 block config is `{ "timelineId": "uuid", "viewMode": "timeline|list", "visibleKinds": ["age", "event"] }`. Only `timelineId` is required; `visibleKinds`, when supplied, contains unique supported kinds. New and edited references validate this shape. Legacy blocks without a valid reference render an unavailable placeholder without discarding their original payload.
+
+Embedded clients send the containing `documentId` query parameter on Timeline, entry, and Era requests. The backend verifies an active block reference in that same-World document and effective document permission in addition to the Timeline capability. Standalone requests omit this parameter and use World Timeline capabilities.
+
+Timeline list and detail reads expose `X-Rossete-Can-Write-Timelines` as a UI capability hint. Embedded detail reflects effective document write access as well as World capability. Clients treat a missing header as read-only; server mutation authorization remains authoritative.
+
+All Timeline, entry, and Era response ETags identify the aggregate Timeline version. Every child mutation advances this version, so edits through different embeds conflict safely. The entry's own `version` remains entry metadata and must not be used to construct the aggregate ETag. Calendar preset update ETags use the quoted preset version exposed in preset listings.
+
+Timeline PATCH accepts optional `eras` alongside `timeMode` and `calendar` so a mode transition can satisfy all invariants atomically. Omitting `eras` preserves the current set. Switching an empty Timeline to cyclical time supplies its initial Eras; switching back to linear time supplies an empty Era set. Existing entry dates must validate against the complete proposed configuration before any change commits.
+
 ## Frontend design
 
 ### Entry points and workspace

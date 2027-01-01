@@ -28,6 +28,7 @@ const forwardedResponseHeaders = [
 	'x-rossete-can-archive-document',
 	'x-rossete-can-restore-document',
 	'x-rossete-can-manage-media',
+	'x-rossete-can-write-timelines',
 	'x-rossete-can-update-preferences',
 	'www-authenticate'
 ];

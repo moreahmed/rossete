@@ -29,6 +29,8 @@ paths:
       responses:
         '200':
           description: Timeline page
+          headers:
+            X-Rossete-Can-Write-Timelines: { $ref: '#/components/headers/CanWriteTimelines' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TimelinePage' }
@@ -66,6 +68,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorldId'
       - $ref: '#/components/parameters/TimelineId'
+      - $ref: '#/components/parameters/DocumentId'
     get:
       tags: [Timelines]
       operationId: getTimeline
@@ -75,6 +78,7 @@ paths:
           description: Timeline
           headers:
             ETag: { $ref: '#/components/headers/ETag' }
+            X-Rossete-Can-Write-Timelines: { $ref: '#/components/headers/CanWriteTimelines' }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Timeline' }
@@ -128,6 +132,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorldId'
       - $ref: '#/components/parameters/TimelineId'
+      - $ref: '#/components/parameters/DocumentId'
     get:
       tags: [Timelines]
       operationId: listTimelineEntries
@@ -194,6 +199,7 @@ paths:
       - $ref: '#/components/parameters/WorldId'
       - $ref: '#/components/parameters/TimelineId'
       - $ref: '#/components/parameters/EntryId'
+      - $ref: '#/components/parameters/DocumentId'
     get:
       tags: [Timelines]
       operationId: getTimelineEntry
@@ -256,6 +262,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorldId'
       - $ref: '#/components/parameters/TimelineId'
+      - $ref: '#/components/parameters/DocumentId'
     put:
       tags: [Timelines]
       operationId: replaceTimelineEras
@@ -411,6 +418,18 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: query
+      required: false
+      description: >-
+        Containing document for an embedded Timeline. Embedded clients must send
+        this parameter on every read and mutation. The server verifies same-World
+        document access and an active timeline block referencing this Timeline;
+        reads require document read access and mutations require document write
+        access, in addition to Timeline capabilities. Omitting this parameter
+        requests standalone access under World Timeline capabilities.
+      schema: { type: string, format: uuid }
     Cursor:
       name: cursor
       in: query
@@ -423,7 +442,10 @@ components:
       name: If-Match
       in: header
       required: true
-      description: ETag from the latest Timeline or entry representation.
+      description: >-
+        Aggregate Timeline ETag from the latest Timeline or entry representation.
+        Every entry or Era mutation advances the parent Timeline version. For
+        calendar preset updates, use the preset version as a quoted ETag.
       schema: { type: string }
     IdempotencyKey:
       name: Idempotency-Key
@@ -431,8 +453,18 @@ components:
       required: false
       schema: { type: string, format: uuid }
   headers:
+    CanWriteTimelines:
+      description: >-
+        UI capability hint for this caller and World. Embedded Timeline detail
+        additionally reflects effective write permission on the containing
+        document. Missing headers must be treated as read-only. Every mutation
+        still performs authoritative server-side authorization.
+      schema: { type: boolean }
     ETag:
-      description: Resource version for optimistic concurrency.
+      description: >-
+        Quoted aggregate Timeline version for Timeline, entry, and Era operations;
+        quoted preset version for calendar preset operations. Entry response ETags
+        refer to the parent Timeline, rather than the entry version property.
       schema: { type: string }
   schemas:
     TimeMode:
@@ -558,6 +590,16 @@ components:
         description: { type: [string, 'null'], maxLength: 10000 }
         timeMode: { $ref: '#/components/schemas/TimeMode' }
         calendar: { $ref: '#/components/schemas/CalendarSnapshot' }
+        eras:
+          type: array
+          maxItems: 100
+          description: >-
+            Optional atomic Era replacement, using the same validation as the
+            Era endpoint. Include when changing timeMode so the final Timeline
+            has at least one Era for cyclical mode or no Eras for linear mode.
+            Omitted preserves current Eras. Existing entry dates must remain
+            valid under the proposed mode, calendar, and Era set together.
+          items: { $ref: '#/components/schemas/UpsertEra' }
     TimelineEntry:
       oneOf:
         - $ref: '#/components/schemas/Age'

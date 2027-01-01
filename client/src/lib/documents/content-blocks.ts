@@ -28,5 +28,12 @@ export interface MediaBlockData extends Record<string, unknown> {
 }
 
 export type BlockInput =
+	| {
+			type: 'timeline';
+			schemaVersion: 1;
+			data: {
+				config: { timelineId: string; viewMode?: 'timeline' | 'list'; visibleKinds?: string[] };
+			};
+	  }
 	| { type: 'text'; schemaVersion: 1; data: TextBlockData }
 	| { type: 'media'; schemaVersion: 1; data: MediaBlockData };

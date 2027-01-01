@@ -625,6 +625,7 @@
 					}
 				: {}}
 			{worldId}
+			{...provider === blockProviders.timeline ? { documentId } : {}}
 			data={value.input.data}
 			disabled={!canWrite || busy || !!value.createKey}
 			errors={fieldErrors}
@@ -740,6 +741,7 @@
 									id={`block-${block.id}`}
 									{...provider === blockProviders.text ? { accountId } : {}}
 									{worldId}
+									{...provider === blockProviders.timeline ? { documentId } : {}}
 									data={block.data as BlockInput['data']}
 								/>
 							{/key}

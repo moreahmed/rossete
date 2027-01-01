@@ -1,9 +1,36 @@
+import TimelineContentBlock from '#lib/components/documents/TimelineContentBlock.svelte';
 import TextContentBlock from '#lib/components/documents/TextContentBlock.svelte';
 import MediaContentBlock from '#lib/components/documents/MediaContentBlock.svelte';
 import { emptyText, supportsText } from './block-text.ts';
 import type { BlockInput, ContentBlock } from './content-blocks.ts';
 
 export const blockProviders = {
+	timeline: {
+		label: 'Timeline',
+		component: TimelineContentBlock,
+		fields: ['data.config.timelineId', 'data.config.viewMode', 'data.config.visibleKinds'],
+		empty: (): BlockInput => ({
+			type: 'timeline',
+			schemaVersion: 1,
+			data: { config: { timelineId: '' } }
+		}),
+		supports: (data: ContentBlock['data']) => {
+			const config = data.config as Record<string, unknown> | undefined;
+			return (
+				!!config &&
+				typeof config === 'object' &&
+				Object.keys(data).length === 1 &&
+				Object.keys(config).every((key) =>
+					['timelineId', 'viewMode', 'visibleKinds'].includes(key)
+				) &&
+				typeof config.timelineId === 'string' &&
+				(config.viewMode === undefined || ['timeline', 'list'].includes(String(config.viewMode))) &&
+				(config.visibleKinds === undefined ||
+					(Array.isArray(config.visibleKinds) &&
+						config.visibleKinds.every((kind) => ['age', 'event'].includes(kind))))
+			);
+		}
+	},
 	text: {
 		label: 'Text',
 		component: TextContentBlock,

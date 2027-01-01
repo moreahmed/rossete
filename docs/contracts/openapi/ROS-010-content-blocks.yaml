@@ -278,6 +278,28 @@ components:
         mediaId: { type: string, format: uuid }
         caption: { type: string, maxLength: 2000 }
         altText: { type: string, maxLength: 1000 }
+    TimelineBlockData:
+      type: object
+      additionalProperties: false
+      required: [config]
+      description: >-
+        ROS-021 provider payload for type timeline, schemaVersion 1. Stores a
+        same-World Timeline reference and presentation settings only. Removing
+        the block never removes the referenced Timeline. Legacy or unsupported
+        payloads are preserved and rendered as unavailable or read-only.
+      properties:
+        config:
+          type: object
+          additionalProperties: false
+          required: [timelineId]
+          properties:
+            timelineId: { type: string, format: uuid }
+            viewMode: { type: string, enum: [timeline, list], default: timeline }
+            visibleKinds:
+              type: array
+              uniqueItems: true
+              maxItems: 2
+              items: { type: string, enum: [age, event] }
     CreateContentBlockRequest:
       type: object
       additionalProperties: false
@@ -330,6 +352,19 @@ components:
       required: [position]
       properties:
         position: { type: integer, minimum: 0 }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
   responses:
     BadRequest:
       description: Malformed request or invalid UUID.
@@ -376,16 +411,3 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
-    Error:
-      type: object
-      additionalProperties: false
-      required: [code, message]
-      properties:
-        code: { type: string }
-        message: { type: string }
-        fieldErrors:
-          type: object
-          additionalProperties:
-            type: array
-            items: { type: string }
-        retryAfterSeconds: { type: integer, minimum: 0 }

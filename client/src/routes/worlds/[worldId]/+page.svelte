@@ -161,6 +161,12 @@
 				</div>
 				<div class="flex flex-wrap items-center gap-2">
 					<a
+						class="rs-control px-3 py-2 text-sm"
+						href={resolve('/worlds/[worldId]/timelines/[[timelineId]]', { worldId: world.id })}
+					>
+						Timelines
+					</a>
+					<a
 						href={resolve('/worlds/[worldId]/documents/[[documentId]]', { worldId: world.id })}
 						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
 					>

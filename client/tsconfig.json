@@ -15,6 +15,8 @@
 		"tests/fixtures/search-api.mjs",
 		"playwright.card-enrichment.config.ts",
 		"playwright.relationships.config.ts",
+		"playwright.timelines.config.ts",
+		"tests/timelines.test.ts",
 		"tests/relationships.test.ts",
 		"tests/card-enrichment.test.ts",
 		"tests/auto-mentions.test.ts"
