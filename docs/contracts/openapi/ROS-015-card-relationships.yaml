@@ -1,0 +1,300 @@
+openapi: 3.1.0
+info:
+  title: Rossete Card Relationships API
+  version: 1.0.0
+  description: >-
+    World-scoped explicit relationships between Cards. Relationship records
+    are canonical domain data independent of Card-reference properties,
+    document mentions, and visual-tool presentation state.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Card relationships
+paths:
+  /worlds/{worldId}/cards/{cardId}/relationships:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/CardId'
+    get:
+      tags: [Card relationships]
+      operationId: listCardRelationships
+      summary: List visible relationships connected to a Card
+      description: Returns incoming, outgoing and undirected relationships. Both endpoints must be readable.
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: [string, 'null'], maxLength: 2048 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        - name: direction
+          in: query
+          schema: { type: string, enum: [directed, undirected] }
+        - name: type
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '200':
+          description: Visible relationships connected to the Card
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RelationshipPage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      tags: [Card relationships]
+      operationId: createCardRelationship
+      summary: Create a relationship from the path Card to another Card
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateRelationshipRequest' }
+      responses:
+        '201':
+          description: Relationship created
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardRelationship' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /worlds/{worldId}/relationships/{relationshipId}:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/RelationshipId'
+    get:
+      tags: [Card relationships]
+      operationId: getCardRelationship
+      summary: Get one visible relationship
+      responses:
+        '200':
+          description: Relationship details
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardRelationship' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    patch:
+      tags: [Card relationships]
+      operationId: updateCardRelationship
+      summary: Update a relationship
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema: { $ref: '#/components/schemas/UpdateRelationshipRequest' }
+      responses:
+        '200':
+          description: Updated relationship
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardRelationship' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [Card relationships]
+      operationId: deleteCardRelationship
+      summary: Remove a relationship
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204': { description: Relationship removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CardId:
+      name: cardId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RelationshipId:
+      name: relationshipId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag from the latest relationship representation.
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Stable client-generated UUID for deduplicating relationship creation.
+      schema: { type: string, format: uuid }
+  headers:
+    ETag:
+      description: Resource version for optimistic concurrency.
+      schema: { type: string }
+  schemas:
+    RelationshipDirection:
+      type: string
+      enum: [directed, undirected]
+    RelationshipOrientation:
+      type: string
+      enum: [outgoing, incoming, undirected]
+    CardSummary:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        typeId: { type: [string, 'null'], format: uuid }
+    CardRelationship:
+      type: object
+      additionalProperties: false
+      required: [id, worldId, sourceCardId, targetCardId, type, direction, description, sourceCard, targetCard, createdAt, updatedAt, version]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        sourceCardId: { type: string, format: uuid }
+        targetCardId: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        direction: { $ref: '#/components/schemas/RelationshipDirection' }
+        description: { type: [string, 'null'], maxLength: 2000 }
+        sourceCard: { $ref: '#/components/schemas/CardSummary' }
+        targetCard: { $ref: '#/components/schemas/CardSummary' }
+        createdBy: { type: string, format: uuid }
+        updatedBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+        orientation: { $ref: '#/components/schemas/RelationshipOrientation' }
+    CreateRelationshipRequest:
+      type: object
+      additionalProperties: false
+      required: [targetCardId, type]
+      properties:
+        targetCardId: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        direction:
+          allOf:
+            - $ref: '#/components/schemas/RelationshipDirection'
+          default: directed
+        description: { type: [string, 'null'], maxLength: 2000 }
+    UpdateRelationshipRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        targetCardId: { type: string, format: uuid }
+        type: { type: string, minLength: 1, maxLength: 100 }
+        direction: { $ref: '#/components/schemas/RelationshipDirection' }
+        description: { type: [string, 'null'], maxLength: 2000 }
+    RelationshipPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CardRelationship' }
+        nextCursor: { type: [string, 'null'] }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+        retryAfterSeconds: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Invalid request syntax or parameters
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Authentication required or account inactive
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Caller lacks the required World or Card/document capability
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource missing or not visible to caller
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Duplicate active relationship or incompatible lifecycle transition
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionFailed:
+      description: If-Match does not match the current relationship version
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PreconditionRequired:
+      description: If-Match is required for this mutation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unprocessable:
+      description: Valid JSON that violates relationship or endpoint rules
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Relationship store or required authorization dependency temporarily unavailable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
