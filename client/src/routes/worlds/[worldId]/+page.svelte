@@ -167,6 +167,12 @@
 						Timelines
 					</a>
 					<a
+						class="rs-control px-3 py-2 text-sm"
+						href={resolve('/worlds/[worldId]/relation-trees/[[treeId]]', { worldId: world.id })}
+					>
+						Relation Trees
+					</a>
+					<a
 						href={resolve('/worlds/[worldId]/documents/[[documentId]]', { worldId: world.id })}
 						class="inline-flex min-h-9 items-center justify-center rounded-md border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-foreground hover:bg-surface-hover"
 					>

@@ -19,6 +19,7 @@
 		"tests/timelines.test.ts",
 		"tests/relationships.test.ts",
 		"tests/card-enrichment.test.ts",
-		"tests/auto-mentions.test.ts"
+		"tests/auto-mentions.test.ts",
+		"tests/relation-trees.test.ts"
 	]
 }

@@ -148,7 +148,9 @@ The authoritative OpenAPI contract is [ROS-022-relation-trees.yaml](../contracts
 | GET/PATCH/DELETE | `/worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}` | Read, update metadata, soft-delete variant |
 | GET/PUT | `/worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}/graph` | Read or atomically replace graph snapshot |
 
-Lists use opaque cursors, limits 1–100 and stable ordering. Create operations accept an optional Idempotency-Key. Metadata and graph writes require If-Match. The graph PUT is a full snapshot replacement: existing IDs are retained, new elements omit IDs and receive server IDs, and omitted existing elements are removed. The server validates all references and elements before committing. The response returns the canonical snapshot and new ETag.
+Lists use opaque cursors, limits 1–100 and stable ordering. Create operations accept an optional Idempotency-Key. Metadata and graph writes require If-Match. The graph PUT is a full snapshot replacement: existing IDs are retained, new elements may omit IDs and receive server IDs, and omitted existing elements are removed. The server validates all references and elements before committing. The response returns the canonical snapshot and new ETag.
+
+When a new node is connected by an edge in the same PUT, the client supplies a temporary UUID for that node so the edge can name its endpoint. The server assigns a canonical node UUID, remaps the edge endpoint in the stored graph and response, and never treats the temporary UUID as an existing element ID.
 
 ## Authorization
 

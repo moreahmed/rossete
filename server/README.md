@@ -134,6 +134,11 @@ restored by reactivation.
 | `PATCH` | `/api/v1/worlds/{worldId}/preferences` | Merge-patch AI and appearance preferences with `If-Match` (`ETag`) |
 | `DELETE` | `/api/v1/worlds/{worldId}/preferences` | Reset preferences to defaults with `If-Match`, idempotently (`ETag`) |
 | `GET` | `/api/v1/worlds/{worldId}/cards` | List/search visible active Cards with type, parent-document, and cursor filters |
+| `GET/POST` | `/api/v1/worlds/{worldId}/relation-trees` | List and create World Relation Trees |
+| `GET/PATCH/DELETE` | `/api/v1/worlds/{worldId}/relation-trees/{treeId}` | Read, update, and soft-delete a tree |
+| `GET/POST` | `/api/v1/worlds/{worldId}/relation-trees/{treeId}/variants` | List, create, and duplicate variants |
+| `GET/PATCH/DELETE` | `/api/v1/worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}` | Read, update, and soft-delete a variant |
+| `GET/PUT` | `/api/v1/worlds/{worldId}/relation-trees/{treeId}/variants/{variantId}/graph` | Read and atomically replace a graph snapshot with `If-Match` |
 | `POST` | `/api/v1/worlds/{worldId}/cards` | Create a Card with optional `Idempotency-Key` (`201`, `ETag`, `Location`) |
 | `GET` | `/api/v1/worlds/{worldId}/cards/{cardId}` | Retrieve a visible active Card (`ETag`) |
 | `PATCH` | `/api/v1/worlds/{worldId}/cards/{cardId}` | Merge-patch Card fields with `If-Match` (`ETag`) |

@@ -264,7 +264,10 @@ paths:
       summary: Atomically replace the graph snapshot
       description: >-
         This is a complete snapshot replacement. Existing element IDs are
-        retained; new elements omit IDs and receive server-generated IDs.
+        retained; new elements may omit IDs and receive server-generated IDs.
+        A new node may instead supply a temporary client UUID when an edge in
+        the same request needs to reference it. The server assigns a new UUID
+        and remaps those edge endpoints in the canonical response.
         Omitted existing elements are removed. All references and geometry
         are validated before any write. The graph ETag is independent of tree
         metadata and other variants. This operation never mutates ROS-015.
@@ -356,14 +359,21 @@ components:
         deletedAt: { type: [string, 'null'], format: date-time }
         version: { type: integer, minimum: 1 }
     RelationTreeDetail:
-      allOf:
-        - $ref: '#/components/schemas/RelationTree'
-        - type: object
-          required: [variants]
-          properties:
-            variants:
-              type: array
-              items: { $ref: '#/components/schemas/RelationTreeVariant' }
+      type: object
+      additionalProperties: false
+      required: [id, worldId, name, description, createdAt, updatedAt, deletedAt, version, variants]
+      properties:
+        id: { type: string, format: uuid }
+        worldId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        description: { type: [string, 'null'], maxLength: 10000 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer, minimum: 1 }
+        variants:
+          type: array
+          items: { $ref: '#/components/schemas/RelationTreeVariant' }
     CreateRelationTreeRequest:
       type: object
       additionalProperties: false
@@ -445,7 +455,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, cardId, label, kind, description, imageMediaId, lifeStatus, position, size, style]
-      properties:
+      properties: &RelationNodeProperties
         id: { type: string, format: uuid }
         cardId: { type: [string, 'null'], format: uuid }
         label: { type: [string, 'null'], maxLength: 200 }
@@ -464,7 +474,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, sourceNodeId, targetNodeId, label, icon, relationshipId, direction, lineStyle, sourceAnchor, targetAnchor, bendPoints, color]
-      properties:
+      properties: &RelationEdgeProperties
         id: { type: string, format: uuid }
         sourceNodeId: { type: string, format: uuid }
         targetNodeId: { type: string, format: uuid }
@@ -487,7 +497,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, kind, text, position, size]
-      properties:
+      properties: &TextAnnotationProperties
         id: { type: string, format: uuid }
         kind: { const: text }
         text: { type: string, minLength: 1, maxLength: 5000 }
@@ -497,7 +507,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, kind, points, color, width, opacity]
-      properties:
+      properties: &StrokeAnnotationProperties
         id: { type: string, format: uuid }
         kind: { const: stroke }
         points:
@@ -555,19 +565,54 @@ components:
         nodes:
           type: array
           maxItems: 2000
-          items: { $ref: '#/components/schemas/RelationNode' }
+          items: { $ref: '#/components/schemas/RelationNodeInput' }
         edges:
           type: array
           maxItems: 5000
-          items: { $ref: '#/components/schemas/RelationEdge' }
+          items: { $ref: '#/components/schemas/RelationEdgeInput' }
         annotations:
           type: array
           maxItems: 2000
-          items: { $ref: '#/components/schemas/Annotation' }
+          items: { $ref: '#/components/schemas/AnnotationInput' }
         viewport:
           oneOf:
             - $ref: '#/components/schemas/Viewport'
             - type: 'null'
+    RelationNodeInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        ID is optional for a new node. A supplied unknown UUID is temporary;
+        the server assigns a canonical UUID and remaps same-request edges.
+      required: [cardId, label, kind, description, imageMediaId, lifeStatus, position, size, style]
+      properties: *RelationNodeProperties
+    RelationEdgeInput:
+      type: object
+      additionalProperties: false
+      description: ID is optional for a new edge; the server assigns its canonical UUID.
+      required: [sourceNodeId, targetNodeId, label, icon, relationshipId, direction, lineStyle, sourceAnchor, targetAnchor, bendPoints, color]
+      properties: *RelationEdgeProperties
+    TextAnnotationInput:
+      type: object
+      additionalProperties: false
+      description: ID is optional for a new annotation; the server assigns its canonical UUID.
+      required: [kind, text, position, size]
+      properties: *TextAnnotationProperties
+    StrokeAnnotationInput:
+      type: object
+      additionalProperties: false
+      description: ID is optional for a new annotation; the server assigns its canonical UUID.
+      required: [kind, points, color, width, opacity]
+      properties: *StrokeAnnotationProperties
+    AnnotationInput:
+      oneOf:
+        - $ref: '#/components/schemas/TextAnnotationInput'
+        - $ref: '#/components/schemas/StrokeAnnotationInput'
+      discriminator:
+        propertyName: kind
+        mapping:
+          text: '#/components/schemas/TextAnnotationInput'
+          stroke: '#/components/schemas/StrokeAnnotationInput'
     RelationTreePage:
       type: object
       additionalProperties: false

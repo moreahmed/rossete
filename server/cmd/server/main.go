@@ -17,6 +17,7 @@ import (
 	"rossete/internal/features/documents"
 	"rossete/internal/features/media"
 	"rossete/internal/features/relationships"
+	"rossete/internal/features/relationtrees"
 	"rossete/internal/features/search"
 	"rossete/internal/features/timelines"
 	"rossete/internal/features/worlds"
@@ -128,6 +129,8 @@ func main() {
 	timelineService := timelines.NewService(timelines.NewPostgresRepository(db), worldRepo, cardService, mediaService, documentService)
 	contentBlockProviders.Register(timelines.NewBlockProvider(timelineService))
 	timelineHandler := timelines.NewHandler(timelineService, authManager)
+	relationTreeService := relationtrees.NewService(relationtrees.NewPostgresRepository(db), worldRepo, cardService, relationshipService, mediaService)
+	relationTreeHandler := relationtrees.NewHandler(relationTreeService, authManager)
 	contentBlockService := contentblocks.NewService(contentBlockRepo, documentService, contentBlockProviders)
 	contentBlockService.SetMediaAccess(mediaService)
 	contentBlockService.SetCardAccess(cardService)
@@ -156,6 +159,7 @@ func main() {
 	contentBlockHandler.Register(mux)
 	searchHandler.Register(mux)
 	timelineHandler.Register(mux)
+	relationTreeHandler.Register(mux)
 
 	root := httpapi.Correlation(
 		httpapi.Recover(logger)(
