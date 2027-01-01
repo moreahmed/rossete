@@ -1,0 +1,220 @@
+openapi: 3.1.0
+info:
+  title: Rossete Entity Detection API
+  version: 1.0.0
+  description: >-
+    ROS-014 provides read-only, AI-assisted detection of potential entities in
+    one draft ROS-010 text block. Suggestions are ephemeral and require explicit
+    user approval. Card creation is owned by ROS-004; Card mentions are owned
+    by ROS-010/ROS-012. No suggestion persistence is introduced.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Entity detection
+paths:
+  /worlds/{worldId}/documents/{documentId}/entity-detections:
+    parameters:
+      - $ref: '#/components/parameters/WorldId'
+      - $ref: '#/components/parameters/DocumentId'
+    post:
+      tags: [Entity detection]
+      operationId: detectPotentialEntities
+      summary: Detect potential entities in a text-block snapshot
+      description: >-
+        Read-only operation. Resolves the World from the canonical document,
+        enforces World membership and effective document permissions, and
+        checks the canonical ROS-003 AI preferences before invoking the
+        configured AI provider. Does not mutate Cards or document content.
+        Request snapshots are bounded to 1 MiB, 20,000 nodes, and 50 levels
+        of nesting. Responses are bounded to 100 suggestions and 20
+        occurrences per suggestion. Existing Card candidates are limited to
+        active, readable Cards in the document World. All offsets are
+        half-open Unicode code-point ranges over the canonical text projection
+        described by TextRange.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetectEntitiesRequest'
+      responses:
+        '200':
+          description: Detection completed; suggestions may be empty.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetectEntitiesResponse'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: Entity detection or AI assistance is disabled by World policy.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '428': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    WorldId:
+      name: worldId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Strong ETag of the current ROS-010 document content-block collection.
+      schema: { type: string, minLength: 1 }
+  responses:
+    Error:
+      description: Shared Rossete API error envelope.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    DetectEntitiesRequest:
+      type: object
+      additionalProperties: false
+      required: [blockId, content]
+      properties:
+        blockId:
+          type: string
+          format: uuid
+          description: Active text block in the path document.
+        content:
+          type: object
+          description: >-
+            Current Tiptap/ProseMirror JSON snapshot for the text block.
+            Validated by the ROS-010 text provider and ROS-012 mention schema.
+          additionalProperties: true
+    DetectEntitiesResponse:
+      type: object
+      additionalProperties: false
+      required: [blockId, snapshotHash, entityDetectionEnabled, suggestions]
+      properties:
+        blockId:
+          type: string
+          format: uuid
+        snapshotHash:
+          type: string
+          minLength: 1
+          description: Opaque hash of the submitted content snapshot; discard results if it no longer matches.
+        entityDetectionEnabled:
+          type: boolean
+          description: Canonical effective World preference at detection time.
+        suggestions:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/EntitySuggestion'
+    EntitySuggestion:
+      type: object
+      additionalProperties: false
+      required: [id, label, kind, confidence, resolution, occurrences, existingCards]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Opaque response-scoped identifier; not a persistent resource ID.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Display label grounded in the source text.
+        kind:
+          type: string
+          enum: [person, place, organization, event, creature, object, other]
+        confidence:
+          type: string
+          enum: [high, medium, low]
+          description: Qualitative model confidence band; not a probability or factual guarantee.
+        resolution:
+          type: string
+          enum: [new, existing_match, ambiguous_existing_match]
+        occurrences:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/TextRange'
+        existingCards:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/ExistingCardCandidate'
+        sourceExcerpt:
+          type: string
+          maxLength: 500
+          description: Short excerpt from the submitted block, with no content from other documents.
+    ExistingCardCandidate:
+      type: object
+      additionalProperties: false
+      required: [cardId, name]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+    TextRange:
+      type: object
+      additionalProperties: false
+      required: [start, end, unit]
+      properties:
+        start:
+          type: integer
+          minimum: 0
+        end:
+          type: integer
+          exclusiveMinimum: 0
+        unit:
+          type: string
+          const: unicodeCodePoint
+      description: >-
+        Half-open [start,end) range in the block-local canonical plain-text
+        projection, measured in Unicode code points. Use the same traversal
+        convention as ROS-013: text contributes its original characters;
+        cardMention contributes one U+FFFC; hardBreak and horizontalRule
+        contribute one newline; paragraph, heading, and codeBlock append one
+        newline after children. Excluded code/link/URL/mention content still
+        contributes to offsets but is ineligible for extraction. Matches may
+        span adjacent ordinary text nodes but not excluded content or newlines.
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        fieldErrors:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        retryAfterSeconds:
+          type: integer
+          minimum: 0
