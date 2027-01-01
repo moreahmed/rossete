@@ -28,5 +28,5 @@ export default defineConfig({
 	],
 	testMatch: '**/*.e2e.{ts,js}',
 	// Search uses its own isolated SSR session fixture (npm run test:search).
-	testIgnore: ['**/search.e2e.ts', '**/card-enrichment.e2e.ts']
+	testIgnore: ['**/search.e2e.ts', '**/card-enrichment.e2e.ts', '**/relationships.e2e.ts']
 });

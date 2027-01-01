@@ -17,7 +17,12 @@
 
 	$effect(() => {
 		if (open && panel) {
+			const previousFocus = document.activeElement;
 			panel.focus();
+			return () => {
+				if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+					previousFocus.focus();
+			};
 		}
 	});
 
@@ -25,6 +30,31 @@
 		if (event.key === 'Escape' && open) {
 			event.preventDefault();
 			onclose();
+		}
+		if (event.key === 'Tab' && open && panel) {
+			const controls = [
+				...panel.querySelectorAll<HTMLElement>(
+					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]'
+				)
+			].filter((control) => control.getClientRects().length > 0);
+			const first = controls[0];
+			const last = controls.at(-1);
+			if (!first) {
+				event.preventDefault();
+				panel.focus();
+			} else if (
+				event.shiftKey &&
+				(document.activeElement === first || document.activeElement === panel)
+			) {
+				event.preventDefault();
+				last?.focus();
+			} else if (
+				!event.shiftKey &&
+				(document.activeElement === last || document.activeElement === panel)
+			) {
+				event.preventDefault();
+				first.focus();
+			}
 		}
 	}
 </script>

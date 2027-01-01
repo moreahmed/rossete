@@ -16,6 +16,7 @@ import (
 	"rossete/internal/features/contentblocks"
 	"rossete/internal/features/documents"
 	"rossete/internal/features/media"
+	"rossete/internal/features/relationships"
 	"rossete/internal/features/search"
 	"rossete/internal/features/worlds"
 	"rossete/internal/platform/config"
@@ -118,6 +119,8 @@ func main() {
 	cardService.SetDocumentAccess(documentService)
 	cardService.SetMediaResolver(mediaService)
 	cardHandler := cards.NewHandler(cardService, authManager, logger)
+	relationshipService := relationships.NewService(relationships.NewPostgresRepository(db), cardService)
+	relationshipHandler := relationships.NewHandler(relationshipService, authManager)
 
 	contentBlockRepo := contentblocks.NewPostgresRepository(db)
 	contentBlockProviders := contentblocks.NewDefaultRegistry(mediaService)
@@ -145,6 +148,7 @@ func main() {
 	documentHandler.Register(mux)
 	mediaHandler.Register(mux)
 	cardHandler.Register(mux)
+	relationshipHandler.Register(mux)
 	contentBlockHandler.Register(mux)
 	searchHandler.Register(mux)
 

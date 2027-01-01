@@ -14,6 +14,8 @@
 		"playwright.search.config.ts",
 		"tests/fixtures/search-api.mjs",
 		"playwright.card-enrichment.config.ts",
+		"playwright.relationships.config.ts",
+		"tests/relationships.test.ts",
 		"tests/card-enrichment.test.ts",
 		"tests/auto-mentions.test.ts"
 	]

@@ -836,6 +836,7 @@ export async function applySystemCardTemplate(
 }
 
 export { emptyCapabilities };
+export { request as requestCardResource };
 
 export type CardContentBlockInput = Pick<ContentBlock, 'type' | 'data'> & { schemaVersion: number };
 

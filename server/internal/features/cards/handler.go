@@ -253,6 +253,11 @@ func (h *Handler) getCard(w http.ResponseWriter, r *http.Request, actor accounts
 		return
 	}
 	h.setCapabilityHeaders(w, r, actor)
+	// A World editor can still have read-only access to this Card's document.
+	// Resolve the existing hint against the actual Card and fail closed when
+	// document authorization is unavailable.
+	_, writeErr := h.service.AuthorizeRelationshipCard(r.Context(), actor, card.WorldID, card.ID, true)
+	w.Header().Set("X-Rossete-Can-Update-Cards", strconv.FormatBool(writeErr == nil))
 	w.Header().Set("ETag", etag(card.Version))
 	httpx.WriteJSON(w, http.StatusOK, card)
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import CardCoverImage from '#lib/components/cards/CardCoverImage.svelte';
+	import CardRelationships from '#lib/components/cards/CardRelationships.svelte';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -698,6 +699,15 @@
 						</p>
 					{/if}
 				</section>
+
+				{#key `${worldId}:${card.id}`}
+					<CardRelationships
+						{worldId}
+						cardId={card.id}
+						cardName={card.name}
+						canUpdate={!cached && capabilities.canUpdate === true}
+					/>
+				{/key}
 
 				<section class="rs-panel p-5" aria-labelledby="card-content-heading">
 					<h2 id="card-content-heading" class="text-base font-semibold text-foreground">

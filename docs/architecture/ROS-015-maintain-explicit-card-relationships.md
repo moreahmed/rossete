@@ -1,7 +1,7 @@
 # ROS-015: Maintain explicit relationships between Cards
 
 ## Status
-Proposed — implementation-ready design.
+Implemented in the frontend and backend. Live PostgreSQL verification requires `ROSSETE_TEST_DATABASE_URL`.
 
 ## Source and traceability
 - ClickUp: [ROS-015 — Maintain explicit relationships between Cards](https://app.clickup.com/t/124ebdj9kxn), Wisteria → Rossete → Development; priority High; status To do.
@@ -131,6 +131,12 @@ Add a Relationships section to Card detail. Show incoming/outgoing/undirected co
 Loading skeletons; actionable empty state; field-level validation; offline/unavailable draft preservation; safe forbidden/not-found state; conflict recovery with draft retained. All controls and pickers must be keyboard accessible. Optimistic updates must roll back on failure and never grant access.
 
 ## Backend design
+
+### Implementation alignment
+The current server uses `net/http`, `database/sql` and `lib/pq`, with embedded SQL migrations, rather than the planned Chi/pgx/sqlc stack. ROS-015 follows those existing runtime and persistence boundaries in a dedicated `relationships` feature. This does not change the HTTP contract or introduce a stack migration. Relationship authorization reuses the Card service and its configured document-access boundary.
+
+For UI permission hints, the existing Card-detail `X-Rossete-Can-Update-Cards` header must include that Card's parent-document write permission. World-list capability hints remain World-scoped. The Relationships section checks the actual source and target Cards, including incoming relationships, before exposing mutation controls. These hints do not replace authorization on each relationship mutation.
+
 - Add a relationships feature module to the Go modular monolith.
 - Handler parses route/query/body, authenticates, and maps errors to the shared envelope.
 - Service enforces membership, endpoint/document permissions, endpoint lifecycle, duplicate and self-link rules.
@@ -167,6 +173,12 @@ Do not backfill relationships from properties, mentions or visual-tool payloads.
 Backend: migration/constraints/indexes/sqlc; service/handlers; bidirectional list/pagination; create/update/remove with ETags/idempotency/audit; authorization/lifecycle tests.
 Frontend: typed API client/query mutations; Card detail section; target Card picker; create/edit/remove dialogs; directional presentation; loading/empty/error/offline/conflict states and accessibility.
 Integration: contract conformance; reverse lookup; no coupling to properties/mentions/Relation Tree; soft-delete/restore; permission changes.
+
+## Implementation verification
+- From `server/`, run `go test ./...` and `go vet ./...`. Relationship service and HTTP tests cover CRUD, orientation, optimistic concurrency, duplicate/idempotency rules, pagination, endpoint visibility and atomic rollback. Card tests cover the canonical authorization bridge and document-aware capability hint.
+- Set `ROSSETE_TEST_DATABASE_URL` to run the PostgreSQL relationship integration test. It applies migrations in a disposable schema and checks uniqueness, audit rollback, endpoint lifecycle and same-World constraints; it skips when the variable is absent.
+- From `client/`, run `npm run check` and `npm run test:relationships`. The latter runs API/validation tests and an isolated browser workflow covering failed-draft retries, incoming-edge editing, stale-version recovery, removal and keyboard focus.
+- The browser workflow uses an isolated API fixture; it does not substitute for a live client/server/PostgreSQL integration run.
 
 ## Open boundaries
 - Exact permission capability naming must follow existing authorization vocabulary.
