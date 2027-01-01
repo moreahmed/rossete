@@ -130,6 +130,16 @@ export class WorldApiError extends Error {
 
 const BASE_PATH = '/api/v1/worlds';
 
+function parseRetryAfter(headers: Headers): number | null {
+	const raw = headers.get('retry-after');
+	if (!raw) return null;
+	const seconds = Number(raw);
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+	const date = Date.parse(raw);
+	if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+	return null;
+}
+
 function statusMessage(status: number): string | null {
 	switch (status) {
 		case 400:
@@ -206,7 +216,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<Request
 				statusMessage(response.status) ??
 				'The World request could not be completed.',
 			Array.isArray(errorPayload.fieldErrors) ? errorPayload.fieldErrors : [],
-			typeof errorPayload.retryAfterSeconds === 'number' ? errorPayload.retryAfterSeconds : null,
+			typeof errorPayload.retryAfterSeconds === 'number'
+				? errorPayload.retryAfterSeconds
+				: parseRetryAfter(response.headers),
 			etag
 		);
 	}
@@ -231,10 +243,7 @@ export function etagForWorld(world: World, etag?: string | null): string {
 	return etag || `"${world.version}"`;
 }
 
-export function etagForPreferences(
-	preferences: WorldPreferences,
-	etag?: string | null
-): string {
+export function etagForPreferences(preferences: WorldPreferences, etag?: string | null): string {
 	return etag || `"${preferences.version}"`;
 }
 
@@ -263,9 +272,15 @@ export async function listDeletedWorlds(
 	return result.data;
 }
 
-export async function createWorld(input: CreateWorldInput): Promise<WorldResult> {
+export async function createWorld(
+	input: CreateWorldInput,
+	idempotencyKey?: string
+): Promise<WorldResult> {
+	const headers: Record<string, string> = {};
+	if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
 	return requestWorld(BASE_PATH, {
 		method: 'POST',
+		headers,
 		body: JSON.stringify(input)
 	});
 }
@@ -365,4 +380,3 @@ export async function resetWorldPreferences(
 	);
 	return preferencesResult(result);
 }
-

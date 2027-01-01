@@ -116,9 +116,16 @@ func optionalTextEqual(a, b *string) bool {
 
 // Create validates and creates a World owned by the authenticated account.
 // Creation, initial ownership, and the audit record commit atomically.
-func (s *Service) Create(ctx context.Context, actor accounts.Principal, req CreateRequest) (World, *ServiceError) {
+func (s *Service) Create(ctx context.Context, actor accounts.Principal, req CreateRequest, idempotencyKeys ...string) (World, *ServiceError) {
 	if err := s.requireActor(actor); err != nil {
 		return World{}, err
+	}
+	idempotencyKey := ""
+	if len(idempotencyKeys) > 0 {
+		idempotencyKey = strings.TrimSpace(idempotencyKeys[0])
+	}
+	if idempotencyKey != "" && !validateUUID(idempotencyKey) {
+		return World{}, badRequest("invalid_idempotency_key", "Idempotency-Key must be a valid UUID.")
 	}
 
 	name := strings.TrimSpace(req.Name)
@@ -185,11 +192,23 @@ func (s *Service) Create(ctx context.Context, actor accounts.Principal, req Crea
 		CorrelationID: httpx.CorrelationID(ctx),
 		OccurredAt:    now,
 	}
-	if err := s.repo.CreateWorld(ctx, world, ownership, audit); err != nil {
+	var idempotency *IdempotencyRecord
+	if idempotencyKey != "" {
+		idempotency = &IdempotencyRecord{
+			ActorID:   normalizeID(actor.AccountID),
+			Key:       normalizeID(idempotencyKey),
+			WorldID:   world.ID,
+			CreatedAt: now,
+		}
+	}
+	stored, created, err := s.repo.CreateWorld(ctx, world, ownership, audit, idempotency)
+	if err != nil {
 		return World{}, mapRepoError(err)
 	}
-	s.publish(ctx, EventWorldCreated, world, actor.AccountID, changed, now)
-	return cloneWorld(world), nil
+	if created {
+		s.publish(ctx, EventWorldCreated, stored, actor.AccountID, changed, now)
+	}
+	return cloneWorld(stored), nil
 }
 
 // List returns a deterministic cursor-paginated page of visible Worlds.

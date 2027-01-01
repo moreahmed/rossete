@@ -83,14 +83,21 @@ export async function readCardDraft<T>(key: string): Promise<CardDraftRecord<T> 
 	}
 }
 
-export async function writeCardDraft<T>(record: CardDraftRecord<T>): Promise<void> {
+export async function writeCardDraft<T>(
+	record: CardDraftRecord<T>,
+	requireDurability = false
+): Promise<void> {
 	const normalized: CardDraftRecord<T> = {
 		...record,
 		updatedAt: record.updatedAt || new Date().toISOString()
 	};
 	const db = await openDatabase();
 	if (!db) {
-		writeLocal(normalized);
+		if (!writeLocal(normalized) && requireDurability) {
+			throw new Error(
+				'Changes could not be saved on this device. Copy your draft before closing this page.'
+			);
+		}
 		return;
 	}
 	try {
@@ -102,7 +109,11 @@ export async function writeCardDraft<T>(record: CardDraftRecord<T>): Promise<voi
 			transaction.onabort = () => reject(transaction.error ?? new Error('Draft write aborted'));
 		});
 	} catch {
-		writeLocal(normalized);
+		if (!writeLocal(normalized) && requireDurability) {
+			throw new Error(
+				'Changes could not be saved on this device. Copy your draft before closing this page.'
+			);
+		}
 	}
 }
 
@@ -123,12 +134,12 @@ export async function removeCardDraft(key: string): Promise<void> {
 	}
 }
 
-export function cardCreateDraftKey(worldId: string): string {
-	return `cards:${worldId}:create`;
+export function cardCreateDraftKey(worldId: string, accountId?: string): string {
+	return `${accountId ? `account:${accountId}:` : ''}cards:${worldId}:create`;
 }
 
-export function cardEditDraftKey(worldId: string, cardId: string): string {
-	return `cards:${worldId}:card:${cardId}`;
+export function cardEditDraftKey(worldId: string, cardId: string, accountId?: string): string {
+	return `${accountId ? `account:${accountId}:` : ''}cards:${worldId}:card:${cardId}`;
 }
 
 export function cardTypeCreateDraftKey(worldId: string): string {

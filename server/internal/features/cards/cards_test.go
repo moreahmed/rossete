@@ -1265,6 +1265,51 @@ func TestHTTPCardAuthorizationDocumentAndMediaHooks(t *testing.T) {
 	}
 }
 
+func TestHTTPCardReplayReauthorizesDowngradedMembership(t *testing.T) {
+	f := newCardFixture(t)
+	cardType := f.fullType()
+	body := fmt.Sprintf(`{"name":"Replayed Card","typeId":%q,"properties":{"title":"Once"}}`, cardType.ID)
+	headers := map[string]string{"Idempotency-Key": cardIdemKey}
+
+	created := f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor", body, headers)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("initial create status = %d body=%s", created.Code, created.Body.String())
+	}
+	first := decodeCard(t, created)
+	audits := len(f.repo.AuditEntries())
+	events := len(f.events.Events)
+
+	// The editor is downgraded to viewer before the queued retry is replayed.
+	f.worldRepo.SeedMembership(worlds.Membership{
+		WorldID: cardWorldID, AccountID: cardEditorID, RoleID: worlds.RoleViewer, Status: worlds.MembershipActive,
+	})
+	replay := f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor", body, headers)
+	if replay.Code != http.StatusForbidden {
+		t.Fatalf("downgraded replay status = %d body=%s", replay.Code, replay.Body.String())
+	}
+	if code := decodeCardError(t, replay).Code; code != "forbidden" {
+		t.Fatalf("downgraded replay code = %q", code)
+	}
+	if len(f.repo.AuditEntries()) != audits || len(f.events.Events) != events {
+		t.Fatalf("denied replay produced audit/events")
+	}
+
+	// Removing membership entirely is non-disclosing, even for a known idempotency key.
+	f.worldRepo.SeedMembership(worlds.Membership{
+		WorldID: cardWorldID, AccountID: cardEditorID, RoleID: worlds.RoleViewer, Status: worlds.MembershipRemoved,
+	})
+	removed := f.request(http.MethodPost, "/api/v1/worlds/"+cardWorldID+"/cards", "editor", body, headers)
+	if removed.Code != http.StatusNotFound {
+		t.Fatalf("removed member replay status = %d body=%s", removed.Code, removed.Body.String())
+	}
+
+	// The original reader still observes exactly one created Card.
+	viewerGet := f.request(http.MethodGet, "/api/v1/worlds/"+cardWorldID+"/cards/"+first.ID, "viewer", "", nil)
+	if viewerGet.Code != http.StatusOK {
+		t.Fatalf("created card missing after denied replay: %d body=%s", viewerGet.Code, viewerGet.Body.String())
+	}
+}
+
 func TestHTTPCardTypeChangeRevalidatesProperties(t *testing.T) {
 	f := newCardFixture(t)
 	firstType := f.createType("admin", `{

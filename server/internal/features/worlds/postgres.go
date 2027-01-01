@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -18,15 +20,15 @@ func NewPostgresRepository(db *sql.DB) *PostgresRepository {
 	return &PostgresRepository{db: db}
 }
 
-func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry) error {
+func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry, idempotency *IdempotencyRecord) (World, bool, error) {
 	themeJSON, err := json.Marshal(world.Theme)
 	if err != nil {
-		return err
+		return World{}, false, err
 	}
 	preferences := effectivePreferences(world.Preferences)
 	preferencesJSON, err := json.Marshal(preferences)
 	if err != nil {
-		return err
+		return World{}, false, err
 	}
 	preferencesUpdatedAt := world.PreferencesUpdatedAt
 	if preferencesUpdatedAt.IsZero() {
@@ -34,9 +36,37 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return World{}, false, err
 	}
 	defer tx.Rollback()
+
+	if idempotency != nil {
+		var existingWorldID string
+		var existingCreatedAt time.Time
+		lookupErr := tx.QueryRowContext(ctx, `SELECT world_id, created_at
+			FROM world_creation_idempotency
+			WHERE actor_id = $1 AND idempotency_key = $2
+			FOR UPDATE`,
+			normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)).
+			Scan(&existingWorldID, &existingCreatedAt)
+		if lookupErr == nil {
+			if !idempotency.CreatedAt.After(existingCreatedAt.Add(WorldCreationIdempotencyRetention)) {
+				existing, scanErr := scanWorld(tx.QueryRowContext(ctx,
+					`SELECT `+worldColumns+` FROM worlds WHERE id = $1`, normalizeID(existingWorldID)))
+				if scanErr != nil {
+					return World{}, false, scanErr
+				}
+				return existing, false, nil
+			}
+			if _, deleteErr := tx.ExecContext(ctx, `DELETE FROM world_creation_idempotency
+				WHERE actor_id = $1 AND idempotency_key = $2`,
+				normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)); deleteErr != nil {
+				return World{}, false, deleteErr
+			}
+		} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return World{}, false, lookupErr
+		}
+	}
 
 	_, err = tx.ExecContext(ctx, `INSERT INTO worlds
 		(id, owner_account_id, name, description, genre, theme, preferences, preferences_updated_at,
@@ -46,7 +76,14 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 		world.Genre, string(themeJSON), string(preferencesJSON), preferencesUpdatedAt,
 		string(world.Status), world.CreatedAt, world.UpdatedAt, world.DeletedAt, world.Version)
 	if err != nil {
-		return mapWorldPostgresError(err)
+		if idempotency != nil && isWorldIdempotencyUniqueViolation(err) {
+			_ = tx.Rollback()
+			existing, getErr := r.getWorldByIdempotency(ctx, idempotency)
+			if getErr == nil {
+				return existing, false, nil
+			}
+		}
+		return World{}, false, mapWorldPostgresError(err)
 	}
 	if ownership.WorldID == "" {
 		ownership.WorldID = world.ID
@@ -57,12 +94,46 @@ func (r *PostgresRepository) CreateWorld(ctx context.Context, world World, owner
 	if _, err := tx.ExecContext(ctx, `INSERT INTO world_memberships
 		(world_id, account_id, role_id, status) VALUES ($1,$2,$3,$4)`,
 		normalizeID(ownership.WorldID), normalizeID(ownership.AccountID), ownership.RoleID, ownership.Status); err != nil {
-		return mapWorldPostgresError(err)
+		return World{}, false, mapWorldPostgresError(err)
+	}
+	if idempotency != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO world_creation_idempotency
+			(actor_id, idempotency_key, world_id, created_at) VALUES ($1,$2,$3,$4)`,
+			normalizeID(idempotency.ActorID), normalizeID(idempotency.Key),
+			normalizeID(idempotency.WorldID), idempotency.CreatedAt.UTC()); err != nil {
+			if isWorldIdempotencyUniqueViolation(err) {
+				_ = tx.Rollback()
+				existing, getErr := r.getWorldByIdempotency(ctx, idempotency)
+				if getErr == nil {
+					return existing, false, nil
+				}
+			}
+			return World{}, false, err
+		}
 	}
 	if err := insertWorldAudit(ctx, tx, audit); err != nil {
-		return err
+		return World{}, false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return World{}, false, err
+	}
+	return cloneWorld(world), true, nil
+}
+
+func (r *PostgresRepository) getWorldByIdempotency(ctx context.Context, idempotency *IdempotencyRecord) (World, error) {
+	var worldID string
+	if err := r.db.QueryRowContext(ctx, `SELECT world_id FROM world_creation_idempotency
+		WHERE actor_id = $1 AND idempotency_key = $2`,
+		normalizeID(idempotency.ActorID), normalizeID(idempotency.Key)).Scan(&worldID); err != nil {
+		return World{}, err
+	}
+	return scanWorld(r.db.QueryRowContext(ctx, `SELECT `+worldColumns+` FROM worlds WHERE id = $1`, normalizeID(worldID)))
+}
+
+func isWorldIdempotencyUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" &&
+		strings.Contains(pqErr.Constraint, "world_creation_idempotency")
 }
 
 func (r *PostgresRepository) Get(ctx context.Context, id string) (World, error) {

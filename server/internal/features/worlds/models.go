@@ -63,6 +63,17 @@ type World struct {
 	Version              int         `json:"version"`
 }
 
+// WorldCreationIdempotencyRetention is how long a create retry key replays.
+const WorldCreationIdempotencyRetention = 24 * time.Hour
+
+// IdempotencyRecord maps a World create retry key to a persisted World.
+type IdempotencyRecord struct {
+	ActorID   string
+	Key       string
+	WorldID   string
+	CreatedAt time.Time
+}
+
 // WorldPage is the cursor-paginated World list response.
 type WorldPage struct {
 	Items      []World `json:"items"`

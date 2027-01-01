@@ -1,0 +1,36 @@
+[WebServer] (node:32372) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:32372) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] (node:32372) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+[WebServer] Could not detect a supported production environment. See https://svelte.dev/docs/kit/adapters to learn how to configure your app to run on the platform of your choosing
+
+[WebServer] (node:13140) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+
+Running 12 tests using 2 workers
+
+(node:37080) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+(node:36540) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+[1/12] src\routes\worlds\sync.e2e.ts:213:1 › offline-card-style retry state stays scoped to its World and can be retried from pending changes
+[2/12] src\lib\sync\coordinator.e2e.ts:126:1 › keeps offline changes durable and replays them after a tab reload
+[3/12] src\lib\sync\coordinator.e2e.ts:195:1 › isolates queued changes by account and World and never replays another World
+[4/12] src\lib\sync\coordinator.e2e.ts:279:1 › retries transient failures with the same operation and idempotency key
+[5/12] src\lib\sync\coordinator.e2e.ts:349:1 › submits operations for one resource strictly in sequence and one at a time
+[6/12] src\lib\sync\coordinator.e2e.ts:419:1 › preserves conflicted drafts and only overwrites after an explicit server-version or rebase action
+[7/12] src\lib\sync\coordinator.e2e.ts:511:1 › blocks revoked permissions without auto-retrying and keeps the local draft for recovery
+[8/12] src\lib\sync\coordinator.e2e.ts:556:1 › rejects local persistence failures publicly instead of losing the draft silently
+[9/12] src\lib\sync\coordinator.e2e.ts:593:1 › honors Retry-After for rate limits and backs off retryable service errors
+[10/12] src\lib\sync\coordinator.e2e.ts:639:1 › content block rebase preserves unknown blocks and fetches a fresh collection ETag
+[11/12] src\routes\worlds\sync.e2e.ts:334:1 › pending changes groups resources and offers explicit recovery actions
+[12/12] src\routes\worlds\sync.e2e.ts:638:1 › local persistence failure is shown in the UI and preserves the user draft for retry
+  12 passed (23.5s)

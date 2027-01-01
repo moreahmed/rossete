@@ -38,6 +38,8 @@ paths:
       tags: [Worlds]
       operationId: createWorld
       summary: Create a World owned by the authenticated account
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
@@ -192,6 +194,16 @@ components:
       description: ETag from the latest World representation.
       schema:
         type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        Optional UUID reused across retries of one logical create. Replays
+        within the retention window return the originally created World.
+      schema:
+        type: string
+        format: uuid
   headers:
     ETag:
       description: Resource version for optimistic concurrency.

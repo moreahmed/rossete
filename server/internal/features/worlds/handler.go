@@ -201,7 +201,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, actor accounts.
 		return
 	}
 
-	world, svcErr := h.service.Create(r.Context(), actor, req)
+	world, svcErr := h.service.Create(r.Context(), actor, req, r.Header.Get("Idempotency-Key"))
 	if svcErr != nil {
 		writeServiceError(w, r, h.logger, svcErr)
 		return

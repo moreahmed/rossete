@@ -55,6 +55,34 @@
 	let pageNotice = $state<string | null>(null);
 	let loadedKey: string | null = null;
 	let requestSeq = 0;
+	let refreshing = false;
+
+	async function refreshCanonical() {
+		if (refreshing || loading || deleteOpen || !navigator.onLine || document.hidden) return;
+		const id = worldId;
+		const resourceId = cardId;
+		refreshing = true;
+		try {
+			const result = await getCard(id, resourceId);
+			if (worldId !== id || cardId !== resourceId) return;
+			card = result.card;
+			etag = result.etag;
+			cached = false;
+			capabilities = mergeCapabilities(capabilities, result.capabilities);
+			errorState = null;
+		} catch (error) {
+			if (worldId === id && cardId === resourceId) {
+				errorState = toCardPageError(error, 'Unable to refresh Card', 'Card not found');
+			}
+		} finally {
+			refreshing = false;
+		}
+	}
+
+	onMount(() => {
+		const timer = window.setInterval(() => void refreshCanonical(), 30_000);
+		return () => window.clearInterval(timer);
+	});
 
 	let capabilities = $state<CardCapabilities>({
 		canCreate: null,
@@ -340,8 +368,10 @@
 </svelte:head>
 
 <svelte:window
+	onfocus={() => void refreshCanonical()}
 	ononline={() => {
 		if (cached) void loadPage(worldId, cardId);
+		else void refreshCanonical();
 	}}
 />
 

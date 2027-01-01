@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ListFilter is the repository-level World query.
@@ -18,7 +19,7 @@ type ListFilter struct {
 // Repository is the persistence contract for the World aggregate.
 // Mutations accept an audit entry and must persist it in the same transaction.
 type Repository interface {
-	CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry) error
+	CreateWorld(ctx context.Context, world World, ownership Membership, audit AuditEntry, idempotency *IdempotencyRecord) (World, bool, error)
 	Get(ctx context.Context, id string) (World, error)
 	GetMembership(ctx context.Context, worldID, accountID string) (Membership, error)
 	List(ctx context.Context, filter ListFilter) ([]World, error)
@@ -28,18 +29,29 @@ type Repository interface {
 }
 
 // MemoryRepository is a concurrency-safe in-memory repository used by tests.
+type memoryIdempotencyEntry struct {
+	WorldID   string
+	CreatedAt time.Time
+}
+
 type MemoryRepository struct {
 	mu          sync.RWMutex
 	worlds      map[string]World
 	memberships map[string]map[string]Membership
 	audit       []AuditEntry
+	idempotency map[string]memoryIdempotencyEntry
 }
 
 func NewMemoryRepository() *MemoryRepository {
 	return &MemoryRepository{
 		worlds:      make(map[string]World),
 		memberships: make(map[string]map[string]Membership),
+		idempotency: make(map[string]memoryIdempotencyEntry),
 	}
+}
+
+func worldIdempotencyStorageKey(actorID, key string) string {
+	return normalizeID(actorID) + "|" + normalizeID(key)
 }
 
 // Seed inserts a World without producing audit entries or events.
@@ -76,12 +88,23 @@ func (r *MemoryRepository) seedMembershipLocked(membership Membership) {
 	r.memberships[worldID][accountID] = membership
 }
 
-func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership Membership, audit AuditEntry) error {
+func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership Membership, audit AuditEntry, idempotency *IdempotencyRecord) (World, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if idempotency != nil {
+		key := worldIdempotencyStorageKey(idempotency.ActorID, idempotency.Key)
+		if existing, ok := r.idempotency[key]; ok {
+			if !idempotency.CreatedAt.After(existing.CreatedAt.Add(WorldCreationIdempotencyRetention)) {
+				if stored, exists := r.worlds[existing.WorldID]; exists {
+					return cloneWorld(stored), false, nil
+				}
+			}
+			delete(r.idempotency, key)
+		}
+	}
 	id := normalizeID(world.ID)
 	if _, exists := r.worlds[id]; exists {
-		return ErrWorldExists
+		return World{}, false, ErrWorldExists
 	}
 	stored := cloneWorld(world)
 	stored.ID = id
@@ -95,7 +118,11 @@ func (r *MemoryRepository) CreateWorld(_ context.Context, world World, ownership
 	r.worlds[id] = stored
 	r.seedMembershipLocked(ownership)
 	r.audit = append(r.audit, cloneAudit(audit))
-	return nil
+	if idempotency != nil {
+		key := worldIdempotencyStorageKey(idempotency.ActorID, idempotency.Key)
+		r.idempotency[key] = memoryIdempotencyEntry{WorldID: id, CreatedAt: idempotency.CreatedAt}
+	}
+	return cloneWorld(stored), true, nil
 }
 
 func (r *MemoryRepository) Get(_ context.Context, id string) (World, error) {
