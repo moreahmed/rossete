@@ -53,7 +53,7 @@ func (r *Repository) list(ctx context.Context, worldID string, archived bool, qu
 		WHERE world_id=$1
 		  AND (($2::boolean AND deleted_at IS NOT NULL) OR (NOT $2::boolean AND deleted_at IS NULL))
 		  AND ($3='' OR strpos(lower(name),lower($3)) > 0)
-		  AND ($4::boolean = false OR updated_at < $5 OR (updated_at = $5 AND id > $6))
+		  AND ($4::boolean = false OR updated_at < $5 OR (updated_at = $5 AND id > NULLIF($6, '')::uuid))
 		ORDER BY updated_at DESC,id ASC LIMIT $7`,
 		worldID, archived, query, hasCursor, cursorTime, cursorID, limit)
 	if err != nil {

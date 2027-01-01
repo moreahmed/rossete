@@ -21,7 +21,7 @@
 	import { CANVAS_SCENE_RESOURCE_TYPE, syncCoordinator, resourceKey } from '#lib/sync/index.ts';
 	import { syncUi } from '#lib/sync/sync-state.svelte.ts';
 	import { CANVAS_SCHEMA_VERSION, validateCanvasScene } from '#lib/canvases/scene.ts';
-	import type { CanvasSurfaceController } from '#lib/canvases/canvas-surface.tsx';
+	import type { CanvasSurfaceController } from '#lib/canvases/canvas-surface.ts';
 	import Modal from '#lib/components/Modal.svelte';
 
 	interface Props {

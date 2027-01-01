@@ -324,3 +324,57 @@ test('document Canvas embeds render the canonical read-only scene and authorized
 	await expect(content.getByRole('link', { name: 'Open Canvas editor' })).toBeVisible();
 	await expect(content.getByRole('link', { name: 'Open full Canvas' })).toBeVisible();
 });
+
+test('Canvas workspace edits a scene with the Svelte surface', async ({ page }) => {
+	await setSession(page);
+	const canvasId = '88888888-8888-4888-8888-888888888888';
+	let savedScene: { elements: { type: string; text?: { text?: string } }[] } | null = null;
+	await page.route('**/api/v1/worlds**', async (route) => {
+		const request = route.request();
+		const url = new URL(request.url());
+		if (await mockShellApis(route, url.pathname)) return;
+		if (url.pathname === `/api/v1/worlds/${worldId}/canvases/${canvasId}`) {
+			await route.fulfill({
+				json: makeCanvas(canvasId, 'Editable Canvas'),
+				headers: { etag: '"metadata-v4"' }
+			});
+			return;
+		}
+		if (url.pathname === `/api/v1/worlds/${worldId}/canvases/${canvasId}/scene`) {
+			if (request.method() === 'PUT') {
+				savedScene = request.postDataJSON() as typeof savedScene;
+				await route.fulfill({
+					json: { ...savedScene, sceneVersion: 2 },
+					headers: { etag: '"scene-v2"' }
+				});
+			} else {
+				await route.fulfill({
+					json: {
+						canvasId,
+						schemaVersion: 1,
+						sceneVersion: 1,
+						elements: [],
+						groups: [],
+						viewport: { x: 0, y: 0, zoom: 1 }
+					},
+					headers: { etag: '"scene-v1"' }
+				});
+			}
+			return;
+		}
+		await route.continue();
+	});
+
+	await page.goto(`/worlds/${worldId}/canvases/${canvasId}`);
+	await page.getByRole('button', { name: 'Add text' }).click();
+	const editor = page.getByRole('application', { name: 'Infinite Canvas scene editor' });
+	await expect(editor.getByText('Text', { exact: true })).toBeVisible();
+	await editor.getByRole('button', { name: 'Text', exact: true }).click();
+	await editor.getByRole('button', { name: 'Edit selected' }).click();
+	await editor.getByRole('textbox', { name: 'Edit label' }).fill('Svelte note');
+	await editor.getByRole('button', { name: 'Save' }).click();
+	await expect(editor.getByText('Svelte note', { exact: true })).toBeVisible();
+	await expect
+		.poll(() => savedScene?.elements.find((element) => element.type === 'text')?.text?.text)
+		.toBe('Svelte note');
+});
