@@ -36,6 +36,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH "+item, h.authenticated(h.update))
 	mux.HandleFunc("DELETE "+item, h.authenticated(h.delete))
 	mux.HandleFunc("POST "+item+"/move", h.authenticated(h.move))
+	mux.HandleFunc("POST /api/v1/worlds/{worldId}/documents/{documentId}/card-mention-detections", h.authenticated(h.detectMentions))
 }
 
 type actorHandler func(http.ResponseWriter, *http.Request, accounts.Principal)

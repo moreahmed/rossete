@@ -4,12 +4,43 @@ import type {
 	ContentBlock,
 	ContentBlockCollection
 } from '#lib/documents/content-blocks.ts';
+import type { JSONContent } from '@tiptap/core';
+import type { MentionDetection } from '#lib/documents/auto-mentions.ts';
 
 export function documentBlocksApi(worldId: string, documentId: string) {
 	const collection = `${documentsPath(worldId, documentId)}/content-blocks`;
 	const item = (id: string) => `${collection}/${encodeURIComponent(id)}`;
 
 	return {
+		async detectMentions(
+			blockId: string,
+			content: JSONContent,
+			mode: 'automatic' | 'review',
+			etag: string,
+			signal: AbortSignal
+		) {
+			const { value } = await requestDocument<MentionDetection>(
+				`${documentsPath(worldId, documentId)}/card-mention-detections`,
+				{
+					method: 'POST',
+					headers: { 'If-Match': etag },
+					signal,
+					body: JSON.stringify({ blockId, mode, content })
+				}
+			);
+			if (
+				value.blockId !== blockId ||
+				!value.snapshotHash ||
+				typeof value.autoLinkingEnabled !== 'boolean' ||
+				!Array.isArray(value.matches)
+			)
+				throw new DocumentApiError(
+					200,
+					'invalid_response',
+					'The service returned an invalid Card mention preview.'
+				);
+			return value;
+		},
 		async list(signal: AbortSignal) {
 			const { value, etag } = await requestDocument<ContentBlockCollection>(collection, {
 				signal,

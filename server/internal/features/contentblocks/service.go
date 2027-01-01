@@ -40,13 +40,15 @@ type BlockResult struct {
 
 // Service implements document content-block use cases and authorization.
 type Service struct {
-	repo      Repository
-	documents DocumentAccess
-	providers *Registry
-	media     MediaAccess
-	cards     CardAccess
-	now       func() time.Time
-	newID     func() string
+	repo           Repository
+	documents      DocumentAccess
+	providers      *Registry
+	media          MediaAccess
+	cards          CardAccess
+	detectionCards MentionCandidateAccess
+	preferences    PreferenceAccess
+	now            func() time.Time
+	newID          func() string
 }
 
 func NewService(repo Repository, documents DocumentAccess, providers *Registry) *Service {

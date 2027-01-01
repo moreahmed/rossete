@@ -90,6 +90,7 @@
 
 	onMount(() => {
 		client.mount();
+		const refreshedConflicts: string[] = [];
 		const unsubscribe = syncCoordinator().onAcknowledged(handleCoordinatorAck);
 		const unsubscribeStatus = syncCoordinator().subscribe((snapshot) => {
 			const failed = snapshot.operations.find(
@@ -98,6 +99,10 @@
 			if (!failed) return;
 			operationError = failed.lastErrorMessage ?? '';
 			fieldErrors = failed.lastFieldErrors ?? {};
+			if (failed.status === 'conflict' && !refreshedConflicts.includes(failed.operationId)) {
+				refreshedConflicts.push(failed.operationId);
+				void blocks.refetch();
+			}
 		});
 		void restoreDraft();
 		return () => {
@@ -611,7 +616,14 @@
 		{/if}
 		<Editor
 			id="document-block-draft"
-			{...provider === blockProviders.text ? { accountId } : {}}
+			{...provider === blockProviders.text
+				? {
+						accountId,
+						documentId,
+						blockId: value.blockId ?? undefined,
+						contentEtag: value.baseEtag
+					}
+				: {}}
 			{worldId}
 			data={value.input.data}
 			disabled={!canWrite || busy || !!value.createKey}

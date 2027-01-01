@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed — implementation-ready architecture and contract proposal. ClickUp reconciliation remains pending because the ClickUp MCP daily limit was exhausted during discovery.
+Implemented for ROS-010 document text blocks: read-only detection, automatic unique linking, explicit review and ambiguity resolution, removal/replacement, and existing content-block persistence. The original ClickUp reconciliation limitation below still applies.
 
 ## Source and traceability
 
@@ -110,6 +110,15 @@ Scan text nodes in supported ROS-010 text blocks only. Exclude:
 - unsupported or malformed text payloads.
 
 The text provider must retain the original structured document and its node/mark boundaries.
+
+The canonical plain-text projection traverses nodes in document order. Text
+contributes its original Unicode code points, including ineligible code and
+link-mark text. A `cardMention` contributes one U+FFFC object replacement
+character. A `hardBreak` or `horizontalRule` contributes one newline. Each
+`paragraph`, `heading`, and `codeBlock` appends one newline after its children;
+other containers add no characters of their own. Ordinary formatting boundaries
+do not interrupt an eligible match; excluded content and newlines do. Both the
+server detector and the editor position mapper use this rule.
 
 ### Name and alias matching
 
@@ -332,6 +341,15 @@ Empty content and no-match results are successful responses with an empty `match
 - Empty/no-match response and request/result limits.
 - No document content/version mutation on detection.
 
+The implementation accepts at most 1 MiB per request and reuses the text
+provider's limits of 20,000 nodes and 50 levels of nesting. Card candidates are
+read in pages of 256 rows with authorization applied before matching; pagination
+continues to exhaustion. A preview exceeding 500 matched ranges or 20 distinct
+Card candidates for a range fails with `413 too_many_matches` rather than
+returning an incomplete candidate set. Accepted source labels must satisfy the
+ROS-012 limit of 200 code points; the editor preserves the original spelling
+and does not convert a range that cannot be represented without truncation.
+
 ### Frontend tests
 
 - Debounced request and cancellation of superseded requests.
@@ -353,6 +371,13 @@ Empty content and no-match results are successful responses with an empty `match
 - Verify detection result is compatible with ROS-012 node schema.
 - Verify accepted node saves through ROS-010 and is revalidated server-side.
 - Verify World Preferences are read from the canonical ROS-003 resource.
+
+Run `go test ./...` and `go vet ./...` from `server/`. From `client/`, run
+`npm run check`, `npm run test:auto-mentions`, and
+`npx playwright test --config playwright.document-regression.config.ts`.
+The browser suite uses isolated authentication fixtures and mocked domain API
+responses, covering ROS-010 conflict recovery, ROS-012 manual mentions, ROS-013
+automatic/review linking and removal/replacement, and ROS-053 autosave.
 
 ## Implementation handoff
 

@@ -123,6 +123,7 @@ func main() {
 	contentBlockService := contentblocks.NewService(contentBlockRepo, documentService, contentBlockProviders)
 	contentBlockService.SetMediaAccess(mediaService)
 	contentBlockService.SetCardAccess(cardService)
+	contentBlockService.SetMentionDetection(cardService, worldService)
 	contentBlockHandler := contentblocks.NewHandler(contentBlockService, authManager, logger)
 
 	searchRepo := search.NewPostgresRepository(db)

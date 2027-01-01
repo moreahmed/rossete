@@ -270,6 +270,11 @@ test('ROS-010 edits mixed blocks, recovers drafts and preserves unsupported cont
 		const { pathname } = new URL(request.url());
 		const worldApi = `/api/v1${worldPath}`;
 		if (pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
+		if (pathname === `${worldApi}/preferences`) {
+			const preferences = makePreferences(world.id);
+			preferences.ai.autoLinkingEnabled = false;
+			return route.fulfill({ json: preferences });
+		}
 		if (pathname === `${worldApi}/documents/tree`) {
 			return route.fulfill({ json: { roots: [{ ...node, children: [] }], truncated: false } });
 		}
@@ -579,14 +584,76 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 		queries: [] as string[],
 		writes: [] as { data: ContentBlock['data'] }[],
 		cardReads: 0,
+		autoLinkingEnabled: true,
+		detectMentions: false,
+		detectionFailure: 0,
+		detections: [] as { mode: string; content: unknown }[],
+		releaseDetection: undefined as (() => void) | undefined,
+		delayDetection: false,
 		releaseSlow: undefined as (() => void) | undefined
 	};
 	await page.route('**/api/v1/worlds**', async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
 		if (url.pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
-		if (url.pathname === `${worldApi}/preferences`)
-			return route.fulfill({ json: makePreferences(world.id) });
+		if (url.pathname === `${worldApi}/preferences`) {
+			const preferences = makePreferences(world.id);
+			preferences.ai.autoLinkingEnabled = state.autoLinkingEnabled;
+			return route.fulfill({ json: preferences });
+		}
+		if (url.pathname === `${worldApi}/documents/${documentId}/card-mention-detections`) {
+			const body = request.postDataJSON() as {
+				blockId: string;
+				mode: string;
+				content: { content?: { content?: { type: string; text?: string }[] }[] };
+			};
+			expect(body.blockId).toBe(block.id);
+			expect(request.headers()['if-match']).toBe(`"blocks-${state.version}"`);
+			state.detections.push(body);
+			if (state.delayDetection) {
+				state.delayDetection = false;
+				await new Promise<void>((resolve) => {
+					state.releaseDetection = resolve;
+				});
+			}
+			if (state.detectionFailure)
+				return route.fulfill({
+					status: state.detectionFailure,
+					json: {
+						code: 'service_unavailable',
+						message: 'Mention detection is unavailable.',
+						fieldErrors: { unexpected: ['Retry your review.'] }
+					}
+				});
+			const text = (body.content.content?.[0]?.content ?? [])
+				.map((node) => (node.type === 'text' ? (node.text ?? '') : '\ufffc'))
+				.join('');
+			const matches = [];
+			if (state.detectMentions)
+				for (const phrase of ['Queen Alys', 'Silver']) {
+					const index = text.indexOf(phrase);
+					if (index < 0) continue;
+					const start = Array.from(text.slice(0, index)).length;
+					matches.push({
+						range: { start, end: start + phrase.length, unit: 'unicodeCodePoint' },
+						matchedText: phrase,
+						resolution: phrase === 'Silver' ? 'ambiguous' : 'unique',
+						candidates: (phrase === 'Silver' ? [queen, prince] : [queen]).map((card) => ({
+							cardId: card.id,
+							label: card.name,
+							matchKind: phrase === 'Silver' ? 'alias' : 'name'
+						}))
+					});
+				}
+			return route.fulfill({
+				json: {
+					blockId: block.id,
+					snapshotHash: JSON.stringify(body.content),
+					autoLinkingEnabled: state.autoLinkingEnabled,
+					matches
+				}
+			});
+		}
 		if (url.pathname === `${worldApi}/documents/tree`)
 			return route.fulfill({ json: { roots: [{ ...node, children: [] }], truncated: false } });
 		if (url.pathname === `${worldApi}/documents/${documentId}`)
@@ -678,6 +745,114 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 		save: content.getByRole('button', { name: 'Save block', exact: true })
 	};
 }
+
+test('ROS-013 automatically links unique names, persists exact nodes, and keeps removed links as text', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor, queen } = await mentionWorkspace(page, context);
+	state.detectMentions = true;
+	await editor.fill('Queen Alys');
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		queen.id
+	);
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain('cardMention');
+	await editor.press('End');
+	await editor.press('ArrowLeft');
+	await content.getByRole('button', { name: 'Remove Card mention', exact: true }).click();
+	await expect(editor).toHaveText('Queen Alys');
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(content.getByText('No Card mentions to review.', { exact: true })).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	await expect.poll(() => JSON.stringify(state.items[0].data)).not.toContain('cardMention');
+	await page.reload();
+	await expect(content).toContainText('Queen Alys');
+	await expect(content.locator('[data-card-mention]')).toHaveCount(0);
+});
+
+test('ROS-013 disabled automatic linking supports explicit review, ambiguity selection, and dismissal', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor, prince } = await mentionWorkspace(page, context);
+	state.autoLinkingEnabled = false;
+	state.detectMentions = true;
+	await editor.fill('Silver');
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain('Silver');
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(
+		content.getByRole('button', { name: 'Link to Queen Alys', exact: true })
+	).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	await content.getByRole('button', { name: 'Link to Prince Ivo', exact: true }).click();
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		prince.id
+	);
+	await expect(editor.locator('[data-card-mention]')).toHaveText('Silver');
+	await editor.fill('Queen Alys');
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await content.getByRole('button', { name: 'Dismiss Queen Alys', exact: true }).click();
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(content.getByText('No Card mentions to review.', { exact: true })).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	expect(state.detections.every((request) => request.mode === 'review')).toBe(true);
+});
+
+test('ROS-013 ignores a superseded response and exposes recoverable detection errors without losing text', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor } = await mentionWorkspace(page, context);
+	state.detectMentions = true;
+	state.delayDetection = true;
+	await editor.fill('Queen Alys');
+	await expect.poll(() => !!state.releaseDetection).toBe(true);
+	await editor.fill('Newer draft');
+	state.releaseDetection?.();
+	await expect.poll(() => state.detections.length).toBeGreaterThan(1);
+	await expect(editor).toHaveText('Newer draft');
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	state.detectionFailure = 503;
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(content.getByRole('alert')).toContainText('Mention detection is unavailable.');
+	await expect(content.getByRole('alert')).toContainText('Retry your review.');
+	await expect(editor).toHaveText('Newer draft');
+	state.detectionFailure = 0;
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(content.getByText('No Card mentions to review.', { exact: true })).toBeVisible();
+	await expect(content.getByRole('alert')).toHaveCount(0);
+});
+
+test('ROS-013 automatic ambiguity requires a choice and selected mentions can be replaced explicitly', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor, queen, prince } = await mentionWorkspace(page, context);
+	state.detectMentions = true;
+	await editor.fill('Silver');
+	await expect(
+		content.getByRole('button', { name: 'Link to Queen Alys', exact: true })
+	).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	await content.getByRole('button', { name: 'Link to Queen Alys', exact: true }).click();
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		queen.id
+	);
+	await editor.press('End');
+	await editor.press('ArrowLeft');
+	await content.getByRole('button', { name: 'Replace Card mention', exact: true }).click();
+	await editor.fill('@Silver prince');
+	await page.getByRole('option', { name: /Prince Ivo/ }).click();
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		prince.id
+	);
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain(prince.id);
+});
 
 test('ROS-053 automatically saves block edits and preserves typing during acknowledgement', async ({
 	page,

@@ -12,18 +12,67 @@
 	} from '#lib/documents/card-mentions.ts';
 	import { emptyText, safeLink, serializeText, textExtensions } from '#lib/documents/block-text.ts';
 	import type { BlockInput, TextBlockData } from '#lib/documents/content-blocks.ts';
+	import { documentBlocksApi } from '#lib/api/content-blocks.ts';
+	import { getWorldPreferences } from '#lib/api/worlds.ts';
+	import { AutoMentionCoordinator, type AutoMentionState } from '#lib/documents/auto-mentions.ts';
+	import { NodeSelection } from '@tiptap/pm/state';
 
 	interface Props {
 		id: string;
 		worldId: string;
 		accountId?: string;
+		documentId?: string;
+		blockId?: string;
+		contentEtag?: string;
 		data: BlockInput['data'];
 		disabled?: boolean;
 		errors?: Record<string, string[]>;
 		onchange?: (data: BlockInput['data']) => void;
 	}
 
-	let { id, worldId, accountId, data, disabled = false, errors = {}, onchange }: Props = $props();
+	let {
+		id,
+		worldId,
+		accountId,
+		documentId,
+		blockId,
+		contentEtag,
+		data,
+		disabled = false,
+		errors = {},
+		onchange
+	}: Props = $props();
+	let autoMentions: AutoMentionCoordinator | undefined;
+	let detection = $state.raw<AutoMentionState>({ busy: false, error: '', notice: '', matches: [] });
+	let selectedMention = $state(false);
+	let mentionNotice = $state('');
+
+	function reviewMentions() {
+		if (!blockId || !contentEtag) {
+			mentionNotice = 'Save this block before reviewing Card mentions.';
+			return;
+		}
+		mentionNotice = '';
+		void autoMentions?.scan('review');
+	}
+
+	function removeMention(replace = false) {
+		if (
+			!editor ||
+			disabled ||
+			!(editor.state.selection instanceof NodeSelection) ||
+			editor.state.selection.node.type.name !== 'cardMention'
+		)
+			return;
+		const { from, to, node } = editor.state.selection;
+		const label = String(node.attrs.label);
+		editor.commands.insertContentAt(
+			{ from, to },
+			{ type: 'text', text: replace ? `@${label}` : label }
+		);
+		if (!replace) autoMentions?.suppress(from, label);
+		editor.commands.focus();
+	}
 	let editor = $state.raw<Editor>();
 	let active = $state<string[]>([]);
 	let failed = $state(false);
@@ -212,14 +261,25 @@
 					enableContentCheck: true,
 					editable: !!onchange && !disabled,
 					editorProps: {
+						handleClickOn: (view, _pos, node, nodePos, event, direct) => {
+							if (!direct || !onchange || disabled || node.type.name !== 'cardMention')
+								return false;
+							event.preventDefault();
+							view.dispatch(
+								view.state.tr.setSelection(NodeSelection.create(view.state.doc, nodePos))
+							);
+							return true;
+						},
 						handleKeyDown: (_view, event) => pickerKey(event),
 						handleDOMEvents: {
 							compositionstart: () => {
 								closePicker();
+								autoMentions?.cancel();
 								return false;
 							},
 							compositionend: () => {
 								timer = setTimeout(() => syncTrigger(instance), 0);
+								autoMentions?.schedule();
 								return false;
 							},
 							blur: (_view, event) => {
@@ -236,14 +296,40 @@
 							: {}
 					},
 					onUpdate: ({ editor }) => onchange?.({ content: serializeText(editor.getJSON()) }),
-					onTransaction: ({ editor }) => {
+					onTransaction: ({ editor, transaction }) => {
+						autoMentions?.transaction(transaction);
+						selectedMention =
+							editor.state.selection instanceof NodeSelection &&
+							editor.state.selection.node.type.name === 'cardMention';
 						if (onchange) syncTrigger(editor);
 						if (onchange)
 							active = formats.filter(({ name }) => editor.isActive(name)).map(({ name }) => name);
 					}
 				});
 				editor = instance;
+				autoMentions = new AutoMentionCoordinator({
+					editor: instance,
+					identity: () => JSON.stringify([accountId, worldId, documentId, blockId, contentEtag]),
+					scope: () => JSON.stringify([accountId, worldId, documentId, blockId]),
+					canScan: () =>
+						!!onchange && !disabled && !trigger && !!documentId && !!blockId && !!contentEtag,
+					preference: async (signal) =>
+						(await getWorldPreferences(worldId, signal)).preferences.ai.autoLinkingEnabled,
+					detect: (content, mode, signal) =>
+						documentBlocksApi(worldId, documentId!).detectMentions(
+							blockId!,
+							content,
+							mode,
+							contentEtag!,
+							signal
+						),
+					changed: (state) => {
+						detection = state;
+					}
+				});
+				autoMentions.schedule();
 				return () => {
+					autoMentions?.destroy();
 					clearTimeout(timer);
 					queryClient.clear();
 					instance.destroy();
@@ -255,8 +341,15 @@
 	}
 
 	$effect(() => {
-		editor?.setEditable(!!onchange && !disabled, false);
+		const editable = !!onchange && !disabled;
+		if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
 		if (disabled) untrack(closePicker);
+		if (disabled) autoMentions?.cancel();
+	});
+
+	$effect(() => {
+		if (editor && onchange && !disabled && documentId && blockId && contentEtag)
+			untrack(() => autoMentions?.schedule());
 	});
 
 	$effect(() => {
@@ -328,7 +421,71 @@
 		>
 			Link
 		</button>
+		<button type="button" class="rs-control px-2 py-1 text-xs" {disabled} onclick={reviewMentions}>
+			Review Card mentions
+		</button>
+		{#if selectedMention}
+			<button
+				type="button"
+				class="rs-control px-2 py-1 text-xs"
+				{disabled}
+				onclick={() => removeMention()}
+			>
+				Remove Card mention
+			</button>
+			<button
+				type="button"
+				class="rs-control px-2 py-1 text-xs"
+				{disabled}
+				onclick={() => removeMention(true)}
+			>
+				Replace Card mention
+			</button>
+		{/if}
 	</div>
+	{#if detection.busy}<p role="status" class="mb-2 text-xs text-muted-foreground">
+			Checking Card mentions…
+		</p>{/if}
+	{#if detection.error}<p role="alert" class="mb-2 text-sm text-danger">{detection.error}</p>{/if}
+	{#if mentionNotice || detection.notice}<p
+			role="status"
+			class="mb-2 text-xs text-muted-foreground"
+		>
+			{mentionNotice || detection.notice}
+		</p>{/if}
+	{#if detection.matches.length}
+		<section
+			aria-label="Review Card mentions"
+			class="mb-2 space-y-2 rounded-md border border-border p-3"
+		>
+			{#each detection.matches as match (`${match.range.start}:${match.range.end}`)}
+				<div class="flex flex-wrap items-center gap-2 text-sm">
+					<span>
+						“{match.matchedText}”{match.resolution === 'ambiguous' ? ' — choose a Card:' : ':'}
+					</span>
+					{#each match.candidates as candidate (candidate.cardId)}
+						<button
+							type="button"
+							class="rs-control px-2 py-1 text-xs"
+							{disabled}
+							onclick={() => autoMentions?.accept(match, candidate)}
+						>
+							Link to {candidate.label}
+						</button>
+					{/each}
+					<button
+						type="button"
+						class="rs-control px-2 py-1 text-xs"
+						{disabled}
+						aria-label={`Dismiss ${match.matchedText}`}
+						onclick={() => autoMentions?.dismiss(match)}
+					>
+						Dismiss
+					</button>
+				</div>
+			{/each}
+		</section>
+	{/if}
 	{#if showLink}
 		<div class="mb-2 flex flex-wrap items-end gap-2">
 			<label class="flex min-w-48 flex-1 flex-col gap-1 text-sm">

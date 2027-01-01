@@ -29,7 +29,10 @@ paths:
         document content or advances the content collection version. The
         request snapshot is validated against the ROS-010 text provider and
         ROS-012 cardMention schema. The If-Match header binds the request to
-        the caller's current document content collection version.
+        the caller's current document content collection version. Requests are
+        limited to 1 MiB and the text schema limits of 20,000 nodes and 50
+        nesting levels. Exceeding 500 match ranges or 20 candidates for a range
+        returns 413 too_many_matches; candidate sets are never truncated.
       parameters:
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
@@ -168,7 +171,16 @@ components:
       description: >-
         Half-open [start,end) range in the block-local plain-text projection,
         measured in Unicode code points, not UTF-8 bytes, UTF-16 code units,
-        or serialized JSON offsets.
+        or serialized JSON offsets. Traverse the content tree in document order:
+        text contributes its original characters (including excluded code/link
+        text), cardMention contributes one U+FFFC object replacement character,
+        and hardBreak and horizontalRule each contribute one newline. Append
+        one newline after every paragraph, heading, and codeBlock. Other
+        containers contribute only their children. Existing mentions, code,
+        link-mark text, URL-like text, and separators contribute offsets but
+        are ineligible for matching. Matches may span adjacent eligible text
+        nodes with different ordinary formatting marks, never excluded content
+        or a newline.
     CardMentionCandidate:
       type: object
       additionalProperties: false
@@ -194,14 +206,11 @@ components:
         code: { type: string }
         message: { type: string }
         fieldErrors:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [field, message]
-            properties:
-              field: { type: string }
-              message: { type: string }
+          type: object
+          description: Field paths mapped to validation messages, as in ROS-010.
+          additionalProperties:
+            type: array
+            items: { type: string }
         retryAfterSeconds:
           type: integer
           minimum: 0
