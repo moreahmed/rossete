@@ -1,10 +1,29 @@
 import TimelineContentBlock from '#lib/components/documents/TimelineContentBlock.svelte';
 import TextContentBlock from '#lib/components/documents/TextContentBlock.svelte';
 import MediaContentBlock from '#lib/components/documents/MediaContentBlock.svelte';
+import CanvasContentBlock from '#lib/components/documents/CanvasContentBlock.svelte';
 import { emptyText, supportsText } from './block-text.ts';
 import type { BlockInput, ContentBlock } from './content-blocks.ts';
 
 export const blockProviders = {
+	'tool.canvas': {
+		label: 'Canvas',
+		component: CanvasContentBlock,
+		fields: ['data.canvasId', 'data.viewMode', 'data.showTitle'],
+		empty: (): BlockInput => ({
+			type: 'tool.canvas',
+			schemaVersion: 1,
+			data: { canvasId: '', viewMode: 'interactive', showTitle: true }
+		}),
+		supports: (data: ContentBlock['data']) =>
+			typeof data.canvasId === 'string' &&
+			data.canvasId.length > 0 &&
+			Object.keys(data).every((key) => ['canvasId', 'viewMode', 'showTitle'].includes(key)) &&
+			(data.viewMode === undefined ||
+				(typeof data.viewMode === 'string' &&
+					['interactive', 'preview'].includes(data.viewMode))) &&
+			(data.showTitle === undefined || typeof data.showTitle === 'boolean')
+	},
 	timeline: {
 		label: 'Timeline',
 		component: TimelineContentBlock,
@@ -24,10 +43,14 @@ export const blockProviders = {
 					['timelineId', 'viewMode', 'visibleKinds'].includes(key)
 				) &&
 				typeof config.timelineId === 'string' &&
-				(config.viewMode === undefined || ['timeline', 'list'].includes(String(config.viewMode))) &&
+				(config.viewMode === undefined ||
+					(typeof config.viewMode === 'string' &&
+						['timeline', 'list'].includes(config.viewMode))) &&
 				(config.visibleKinds === undefined ||
 					(Array.isArray(config.visibleKinds) &&
-						config.visibleKinds.every((kind) => ['age', 'event'].includes(kind))))
+						config.visibleKinds.every(
+							(kind: unknown) => typeof kind === 'string' && ['age', 'event'].includes(kind)
+						)))
 			);
 		}
 	},

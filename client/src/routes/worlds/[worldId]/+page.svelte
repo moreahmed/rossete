@@ -168,6 +168,12 @@
 					</a>
 					<a
 						class="rs-control px-3 py-2 text-sm"
+						href={resolve('/worlds/[worldId]/canvases', { worldId: world.id })}
+					>
+						Infinite Canvases
+					</a>
+					<a
+						class="rs-control px-3 py-2 text-sm"
 						href={resolve('/worlds/[worldId]/relation-trees/[[treeId]]', { worldId: world.id })}
 					>
 						Relation Trees

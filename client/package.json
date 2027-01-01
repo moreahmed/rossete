@@ -19,6 +19,7 @@
 		"test:e2e": "playwright install && playwright test",
 		"test:search": "playwright test --config playwright.search.config.ts",
 		"test:card-enrichment": "node --test --test-isolation=none tests/card-enrichment.test.ts && playwright test --config playwright.card-enrichment.config.ts",
+		"test:canvases": "node --test --test-isolation=none tests/canvases.test.ts && playwright test --config playwright.canvases.config.ts",
 		"test:sync": "playwright test --config playwright.sync.config.ts",
 		"test:sync-browser": "playwright test --config playwright.sync-browser.config.ts",
 		"test:auto-mentions": "node --test --test-isolation=none tests/auto-mentions.test.ts",
@@ -35,6 +36,8 @@
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
 		"@tailwindcss/vite": "^4.3.5",
 		"@types/node": "^24",
+		"@types/react": "^19.3.4",
+		"@types/react-dom": "^19.3.0",
 		"eslint": "^10.15.0",
 		"eslint-config-prettier": "^10.1.8",
 		"eslint-plugin-svelte": "^3.24.1",
@@ -58,6 +61,9 @@
 		"@tiptap/pm": "^3.35.4",
 		"@tiptap/starter-kit": "^3.35.4",
 		"@xyflow/svelte": "^2.1.0",
-		"dexie": "^4.4.7"
+		"dexie": "^4.4.7",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"tldraw": "^5.7.0"
 	}
 }

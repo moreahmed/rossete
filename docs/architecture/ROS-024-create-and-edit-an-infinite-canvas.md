@@ -2,18 +2,18 @@
 
 ## Status
 
-Proposed — implementation-ready design; ClickUp discovery reconciliation remains pending.
+Proposed — implementation-ready design; ClickUp discovery reconciled.
 
 ## Source and traceability
 
 - Backlog: ROS-024 — Create and edit an Infinite Canvas (P1), Epic F — Maps, Timelines, Graphs, and Visual Tools.
 - SRS: §3 Main System Structure, §5.1 Content Block System, §8.5 Infinite Canvas, §11 Collaboration, §14 Workspace, §15 Media, §16.1 Automatic Saving, §18 FR-021, and §19 NFR-001–NFR-010.
-- Dependencies supplied with the request: ROS-004 (Cards), ROS-009 (documents and folders), ROS-025 (World Media Gallery). The supplied Jira dependency direction is that ROS-024 is blocked by each.
+- Dependencies: ROS-004 (Cards), ROS-009 (documents and folders), and ROS-025 (World Media Gallery); ClickUp confirms ROS-024 is blocked by each.
 - Related capabilities: ROS-010 (document content blocks and embedded tool providers), ROS-042 (real-time collaboration), ROS-053 (automatic save/synchronization), ROS-054 (revision history), ROS-056 (archive/restore).
 - Stack: docs/tech-stack.md — Svelte 5/SvelteKit, TypeScript, TanStack Query, IndexedDB/Dexie, Go modular monolith, PostgreSQL, and tldraw for Infinite Canvas.
 - API contract: docs/contracts/openapi/ROS-024-infinite-canvas.yaml.
 
-**Discovery limitation:** The repository was inspected. The configured repository root has no retrievable README.md. The SRS, docs/tech-stack.md, ROS-009/010/022/053 architecture documents, and relevant OpenAPI contracts were inspected. ClickUp's connector had reached its daily request limit (100/100 calls), so the Rossete workspace hierarchy, ROS-024 task record, parent/subtasks, task discussions, and dependency relationships could not be independently re-read. The supplied request and indexed backlog record were used for ROS-024 scope and dependencies. No ClickUp task was modified.
+**Discovery:** The configured repository root has no retrievable README.md. The SRS, docs/tech-stack.md, ROS-009/010/022/053 architecture documents, and relevant OpenAPI contracts were inspected. ClickUp's connected workspace is named **Workspace**, not Rossete; the ROS-024 task is in the Rossete folder under the Wisteria space, in its Development list. The task is high priority and to do, has no subtasks or parent, and retains its generic acceptance criteria. Its three blocking prerequisites (ROS-004, ROS-009, ROS-025) are complete. Searches for “infinite canvas,” “canvas,” and “moodboard” found no overlapping Rossete feature work beyond ROS-024. No ClickUp task was modified.
 
 ## Problem
 
@@ -138,13 +138,13 @@ The authoritative OpenAPI contract is [ROS-024-infinite-canvas.yaml](../contract
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/worlds/{worldId}/canvases` | List active Canvases |
+| GET | `/worlds/{worldId}/canvases` | List active Canvases, or archived Canvases with `status=archived` |
 | POST | `/worlds/{worldId}/canvases` | Create Canvas and empty scene |
 | GET/PATCH/DELETE | `/worlds/{worldId}/canvases/{canvasId}` | Read, update metadata, soft-delete |
 | GET/PUT | `/worlds/{worldId}/canvases/{canvasId}/scene` | Read or atomically replace scene |
 | POST | `/worlds/{worldId}/canvases/{canvasId}/restore` | Restore an archived Canvas |
 
-List operations use opaque cursors, limits 1–100, and stable ordering. Create accepts optional Idempotency-Key. Metadata and scene mutations require If-Match for their respective ETag. The scene PUT is a complete snapshot replacement: stable IDs are retained, new elements may omit IDs and receive server IDs, and omitted existing elements are removed. All references and bounds are validated before committing. The response returns the canonical snapshot and new ETag.
+List operations use opaque cursors, limits 1–100, and stable ordering. The `status` filter defaults to `active`; listing archived Canvases requires restore permission. A metadata GET for an archived Canvas is available only to callers allowed to restore it, so the client can obtain its current ETag before restoration. Create accepts optional Idempotency-Key. Metadata and scene mutations require If-Match for their respective ETag. The scene PUT is a complete snapshot replacement: stable IDs are retained, new elements may omit IDs and receive server IDs, and omitted existing elements are removed. All references and bounds are validated before committing. The response returns the canonical snapshot and new ETag.
 
 ROS-010 remains the owner of document content-block collection operations. Its generic opaque provider payload supports `tool.canvas`; the Canvas API remains the owner of scene data. A Canvas embed is created, updated, moved, and removed through the existing ROS-010 content-block API, not through a duplicate embed endpoint in ROS-024.
 
@@ -154,7 +154,8 @@ All operations require an authenticated active account. The server derives permi
 
 | Operation | Required access |
 |---|---|
-| List/read Canvas | Active World membership and `canvas.read` |
+| List/read active Canvas | Active World membership and `canvas.read` |
+| List/read archived Canvas | Active World membership and `canvas.restore` |
 | Create Canvas | `canvas.create` |
 | Update metadata/scene | `canvas.update` |
 | Archive/restore Canvas | `canvas.delete` / `canvas.restore` |

@@ -35,5 +35,14 @@ export type BlockInput =
 				config: { timelineId: string; viewMode?: 'timeline' | 'list'; visibleKinds?: string[] };
 			};
 	  }
+	| {
+			type: 'tool.canvas';
+			schemaVersion: 1;
+			data: {
+				canvasId: string;
+				viewMode?: 'interactive' | 'preview';
+				showTitle?: boolean;
+			};
+	  }
 	| { type: 'text'; schemaVersion: 1; data: TextBlockData }
 	| { type: 'media'; schemaVersion: 1; data: MediaBlockData };

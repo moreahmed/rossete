@@ -23,7 +23,7 @@
 		onchange?: (data: BlockInput['data']) => void;
 	} = $props();
 	let config = $derived(
-		(data.config ?? {}) as {
+		((data as unknown as { config?: unknown }).config ?? {}) as {
 			timelineId?: string;
 			viewMode?: 'timeline' | 'list';
 			visibleKinds?: string[];

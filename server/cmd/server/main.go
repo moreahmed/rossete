@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"rossete/internal/features/accounts"
+	"rossete/internal/features/canvases"
 	"rossete/internal/features/cards"
 	"rossete/internal/features/contentblocks"
 	"rossete/internal/features/documents"
@@ -126,6 +127,9 @@ func main() {
 
 	contentBlockRepo := contentblocks.NewPostgresRepository(db)
 	contentBlockProviders := contentblocks.NewDefaultRegistry(mediaService)
+	canvasService := canvases.NewService(canvases.NewPostgresRepository(db), worldRepo, cardService, mediaService)
+	canvasHandler := canvases.NewHandler(canvasService, authManager)
+	contentBlockProviders.Register(canvases.NewBlockProvider(canvasService))
 	timelineService := timelines.NewService(timelines.NewPostgresRepository(db), worldRepo, cardService, mediaService, documentService)
 	contentBlockProviders.Register(timelines.NewBlockProvider(timelineService))
 	timelineHandler := timelines.NewHandler(timelineService, authManager)
@@ -158,6 +162,7 @@ func main() {
 	relationshipHandler.Register(mux)
 	contentBlockHandler.Register(mux)
 	searchHandler.Register(mux)
+	canvasHandler.Register(mux)
 	timelineHandler.Register(mux)
 	relationTreeHandler.Register(mux)
 

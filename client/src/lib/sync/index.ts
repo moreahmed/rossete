@@ -3,6 +3,7 @@ import { SyncCoordinator } from './coordinator.ts';
 import { createCardSyncAdapter } from './adapters/card.ts';
 import { createDocumentSyncAdapter } from './adapters/document.ts';
 import { createDocumentBlocksSyncAdapter } from './adapters/document-blocks.ts';
+import { createCanvasSceneSyncAdapter } from './adapters/canvas.ts';
 import { createWorldPreferencesSyncAdapter, createWorldSyncAdapter } from './adapters/world.ts';
 
 export function createDefaultCoordinator(): SyncCoordinator {
@@ -13,7 +14,8 @@ export function createDefaultCoordinator(): SyncCoordinator {
 			createWorldPreferencesSyncAdapter(),
 			createCardSyncAdapter(),
 			createDocumentSyncAdapter(),
-			createDocumentBlocksSyncAdapter()
+			createDocumentBlocksSyncAdapter(),
+			createCanvasSceneSyncAdapter()
 		]
 	});
 }
@@ -36,6 +38,7 @@ export {
 	createDocumentBlocksSyncAdapter,
 	type BlockCollectionSnapshot
 } from './adapters/document-blocks.ts';
+export { CANVAS_SCENE_RESOURCE_TYPE, createCanvasSceneSyncAdapter } from './adapters/canvas.ts';
 export {
 	WORLD_RESOURCE_TYPE,
 	WORLD_PREFERENCES_RESOURCE_TYPE,

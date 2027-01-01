@@ -2,6 +2,7 @@
 	"extends": "$app/tsconfig",
 	"compilerOptions": {
 		"strict": true,
+		"jsx": "react-jsx",
 		"types": ["$app/types", "node"]
 	},
 	"include": [

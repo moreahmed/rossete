@@ -23,17 +23,18 @@ paths:
     get:
       tags: [Canvases]
       operationId: listCanvases
-      summary: List active Canvases in a World
+      summary: List Canvases in a World
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/CanvasStatus'
         - name: q
           in: query
           description: Optional case-insensitive name search.
           schema: { type: string, maxLength: 200 }
       responses:
         '200':
-          description: Active Canvases visible to the caller.
+          description: Canvases matching status; archived listings require restore permission.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CanvasList' }
@@ -76,6 +77,10 @@ paths:
       tags: [Canvases]
       operationId: getCanvas
       summary: Get Canvas metadata
+      description: >-
+        Active Canvases are visible to World members with read access. Archived
+        Canvases are visible only to callers with permission to restore them;
+        this allows a safe metadata read before an If-Match guarded restore.
       responses:
         '200':
           description: Canonical Canvas metadata.
@@ -238,6 +243,11 @@ components:
       name: limit
       in: query
       schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    CanvasStatus:
+      name: status
+      in: query
+      description: Select active or archived Canvases. Archived results require restore permission.
+      schema: { type: string, enum: [active, archived], default: active }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
