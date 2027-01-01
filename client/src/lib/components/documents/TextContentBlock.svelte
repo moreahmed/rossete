@@ -16,6 +16,7 @@
 	import { getWorldPreferences } from '#lib/api/worlds.ts';
 	import { AutoMentionCoordinator, type AutoMentionState } from '#lib/documents/auto-mentions.ts';
 	import { NodeSelection } from '@tiptap/pm/state';
+	import EntitySuggestions from './EntitySuggestions.svelte';
 
 	interface Props {
 		id: string;
@@ -393,6 +394,18 @@
 		linkError = '';
 	}
 </script>
+
+{#if onchange && editor && documentId && accountId && !failed}
+	<EntitySuggestions
+		{editor}
+		{worldId}
+		{accountId}
+		{documentId}
+		{blockId}
+		{contentEtag}
+		{disabled}
+	/>
+{/if}
 
 {#if onchange && !failed}
 	<div role="group" aria-label="Text formatting" class="mb-2 flex flex-wrap gap-1">

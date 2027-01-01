@@ -194,12 +194,19 @@ void test('detection failures expose all validation details without changing the
 		detect: () =>
 			Promise.reject(
 				Object.assign(new Error('Invalid snapshot.'), {
-					fieldErrors: { 'content.future': ['Unsupported field.'] }
+					fieldErrors: {
+						'content.future': ['Unsupported field.'],
+						'content.attrs.textAlign': ['Invalid snapshot.'],
+						unmapped: ['Reload the content collection.', 'Reload the content collection.']
+					}
 				})
 			)
 	});
 	await fixture.controller.scan('review');
-	assert.match(fixture.state().error, /Invalid snapshot.*Unsupported field/);
+	assert.equal(
+		fixture.state().error,
+		'Invalid snapshot. Unsupported field. Reload the content collection.'
+	);
 	assert.equal(fixture.editor.state.doc.textContent, 'Alys');
 	assert.equal(fixture.transactions(), 0);
 	fixture.controller.destroy();

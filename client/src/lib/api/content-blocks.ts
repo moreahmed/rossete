@@ -6,12 +6,32 @@ import type {
 } from '#lib/documents/content-blocks.ts';
 import type { JSONContent } from '@tiptap/core';
 import type { MentionDetection } from '#lib/documents/auto-mentions.ts';
+import { validEntityDetection, type EntityDetection } from '#lib/documents/entity-detection.ts';
+import { serializeText } from '#lib/documents/block-text.ts';
 
 export function documentBlocksApi(worldId: string, documentId: string) {
 	const collection = `${documentsPath(worldId, documentId)}/content-blocks`;
 	const item = (id: string) => `${collection}/${encodeURIComponent(id)}`;
 
 	return {
+		async detectEntities(blockId: string, content: JSONContent, etag: string, signal: AbortSignal) {
+			const { value } = await requestDocument<EntityDetection>(
+				`${documentsPath(worldId, documentId)}/entity-detections`,
+				{
+					method: 'POST',
+					headers: { 'If-Match': etag },
+					signal,
+					body: JSON.stringify({ blockId, content: serializeText(content) })
+				}
+			);
+			if (!validEntityDetection(value, blockId))
+				throw new DocumentApiError(
+					200,
+					'invalid_response',
+					'The service returned invalid entity suggestions.'
+				);
+			return value;
+		},
 		async detectMentions(
 			blockId: string,
 			content: JSONContent,
@@ -25,7 +45,7 @@ export function documentBlocksApi(worldId: string, documentId: string) {
 					method: 'POST',
 					headers: { 'If-Match': etag },
 					signal,
-					body: JSON.stringify({ blockId, mode, content })
+					body: JSON.stringify({ blockId, mode, content: serializeText(content) })
 				}
 			);
 			if (

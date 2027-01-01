@@ -515,6 +515,19 @@ test('ROS-009 real server creates, moves, reorders, archives, and restores docum
 	}
 });
 
+function hasNullEditorAttributes(value: unknown): boolean {
+	if (!value || typeof value !== 'object') return false;
+	if (Array.isArray(value)) return value.some(hasNullEditorAttributes);
+	const record = value as Record<string, unknown>;
+	if (
+		record.attrs &&
+		typeof record.attrs === 'object' &&
+		Object.values(record.attrs).some((attribute: unknown) => attribute === null)
+	)
+		return true;
+	return hasNullEditorAttributes(record.content) || hasNullEditorAttributes(record.marks);
+}
+
 async function mentionWorkspace(page: Page, context: BrowserContext) {
 	const { account } = await loginSuperAdmin(page, context);
 	const world = makeWorld({ ownerAccountId: account.id });
@@ -584,6 +597,13 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 		queries: [] as string[],
 		writes: [] as { data: ContentBlock['data'] }[],
 		cardReads: 0,
+		entityDetectionEnabled: false,
+		entityResolution: 'new' as 'new' | 'existing_match' | 'ambiguous_existing_match',
+		entityFailure: 0,
+		entityDetections: 0,
+		createdCards: [] as Card[],
+		createFailure: 0,
+		createBodies: [] as Record<string, unknown>[],
 		autoLinkingEnabled: true,
 		detectMentions: false,
 		detectionFailure: 0,
@@ -595,12 +615,111 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 	await page.route('**/api/v1/worlds**', async (route) => {
 		const request = route.request();
 		const url = new URL(request.url());
+		if (
+			request.method() === 'POST' &&
+			(url.pathname.endsWith('/entity-detections') ||
+				url.pathname.endsWith('/card-mention-detections'))
+		) {
+			const body = request.postDataJSON() as { content: unknown };
+			if (hasNullEditorAttributes(body.content))
+				return route.fulfill({
+					status: 422,
+					json: {
+						code: 'validation_failed',
+						message: 'Paragraph alignment is invalid.',
+						fieldErrors: { 'content.attrs.textAlign': ['Paragraph alignment is invalid.'] }
+					}
+				});
+		}
 		if (url.pathname === '/api/v1/worlds') return route.fulfill({ json: worldPage([world]) });
 		if (url.pathname === `${worldApi}/preferences`) {
 			const preferences = makePreferences(world.id);
 			preferences.ai.autoLinkingEnabled = state.autoLinkingEnabled;
+			preferences.ai.entityDetectionEnabled = state.entityDetectionEnabled;
 			return route.fulfill({ json: preferences });
 		}
+		if (url.pathname === `${worldApi}/documents/${documentId}/entity-detections`) {
+			state.entityDetections++;
+			if (state.entityFailure)
+				return route.fulfill({
+					status: state.entityFailure,
+					json: {
+						code: 'service_unavailable',
+						message: 'Entity provider unavailable.',
+						fieldErrors: { unexpected: ['Retry entity detection.'] }
+					}
+				});
+			const body = request.postDataJSON() as {
+				blockId: string;
+				content: { content?: { content?: { type: string; text?: string }[] }[] };
+			};
+			expect(body.blockId).toBe(block.id);
+			expect(request.headers()['if-match']).toBe(`"blocks-${state.version}"`);
+			const text = (body.content.content?.[0]?.content ?? [])
+				.map((node) => (node.type === 'text' ? (node.text ?? '') : '\ufffc'))
+				.join('');
+			const occurrences = [...text.matchAll(/Alys/g)].map((match) => ({
+				start: Array.from(text.slice(0, match.index)).length,
+				end: Array.from(text.slice(0, match.index)).length + 4,
+				unit: 'unicodeCodePoint'
+			}));
+			const existingCards = state.createdCards.length
+				? state.createdCards
+				: state.entityResolution === 'new'
+					? []
+					: state.entityResolution === 'existing_match'
+						? [queen]
+						: [queen, prince];
+			return route.fulfill({
+				json: {
+					blockId: body.blockId,
+					snapshotHash: 'opaque-entity-snapshot',
+					entityDetectionEnabled: state.entityDetectionEnabled,
+					suggestions: occurrences.length
+						? [
+								{
+									id: 'alys-entity',
+									label: 'Alys',
+									kind: 'person',
+									confidence: 'medium',
+									resolution:
+										existingCards.length > 1
+											? 'ambiguous_existing_match'
+											: existingCards.length === 1
+												? 'existing_match'
+												: 'new',
+									occurrences,
+									existingCards: existingCards.map((card) => ({
+										cardId: card.id,
+										name: card.name
+									})),
+									sourceExcerpt: text.slice(0, 100)
+								}
+							]
+						: []
+				}
+			});
+		}
+		if (url.pathname === `${worldApi}/card-types`)
+			return route.fulfill({
+				json: {
+					items: [
+						{
+							id: '00000000-0000-4000-8000-000000000030',
+							worldId: world.id,
+							scope: 'world',
+							systemKey: null,
+							name: 'Person',
+							subtypes: [
+								{ id: '00000000-0000-4000-8000-000000000031', name: 'Scholar', status: 'active' }
+							],
+							propertyDefinitions: [],
+							status: 'active',
+							version: 1
+						}
+					]
+				}
+			});
 		if (url.pathname === `${worldApi}/documents/${documentId}/card-mention-detections`) {
 			const body = request.postDataJSON() as {
 				blockId: string;
@@ -662,6 +781,28 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 				headers: { etag: '"1"', 'x-rossete-can-update-document': 'true' }
 			});
 		if (url.pathname === `${worldApi}/cards`) {
+			if (request.method() === 'POST') {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				state.createBodies.push(body);
+				if (state.createFailure)
+					return route.fulfill({
+						status: state.createFailure,
+						json: {
+							code: 'validation_failed',
+							message: 'Review this Card.',
+							fieldErrors: [
+								{ field: 'name', message: 'Review the entity name.' },
+								{ field: 'unknown', message: 'Unexpected Card issue.' }
+							]
+						}
+					});
+				const created = {
+					...card('00000000-0000-4000-8000-000000000040', String(body.name), ''),
+					...body
+				};
+				state.createdCards.push(created);
+				return route.fulfill({ status: 201, json: created, headers: { etag: '"1"' } });
+			}
 			const query = url.searchParams.get('query') ?? '';
 			state.queries.push(query);
 			expect(url.searchParams.get('limit')).toBe('20');
@@ -690,6 +831,11 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 		}
 		if (url.pathname.startsWith(`${worldApi}/cards/`)) {
 			state.cardReads++;
+			const available = [
+				...state.createdCards,
+				...(state.entityDetectionEnabled ? [queen, prince] : [])
+			].find((card) => url.pathname.endsWith(`/${card.id}`));
+			if (available) return route.fulfill({ json: available, headers: { etag: '"1"' } });
 			return route.fulfill({
 				status: 404,
 				json: { code: 'not_found', message: 'Card unavailable.' }
@@ -745,6 +891,150 @@ async function mentionWorkspace(page: Page, context: BrowserContext) {
 		save: content.getByRole('button', { name: 'Save block', exact: true })
 	};
 }
+
+test('ROS-014 normalizes hydrated heading and paragraph defaults against strict detection validation', async ({
+	page,
+	context
+}) => {
+	const { state, world, content, editor } = await mentionWorkspace(page, context);
+	state.autoLinkingEnabled = false;
+	state.entityDetectionEnabled = true;
+	for (const operation of ['entity-detections', 'card-mention-detections']) {
+		const status = await page.evaluate(
+			async ({ worldId, operation }) => {
+				const response = await fetch(
+					`/api/v1/worlds/${worldId}/documents/dddddddd-dddd-4ddd-8ddd-dddddddddddd/${operation}`,
+					{
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							blockId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+							content: {
+								type: 'doc',
+								content: [
+									{
+										type: 'paragraph',
+										attrs: { textAlign: null },
+										content: [{ type: 'text', text: 'Alys' }]
+									}
+								]
+							}
+						})
+					}
+				);
+				return response.status;
+			},
+			{ worldId: world.id, operation }
+		);
+		expect(status).toBe(422);
+	}
+	await editor.fill('Alys in a heading');
+	await content.getByRole('button', { name: 'Heading', exact: true }).click();
+	await content.getByRole('button', { name: 'Find entities', exact: true }).click();
+	await expect(
+		content.getByRole('region', { name: 'AI-generated entity suggestions' })
+	).toBeVisible();
+	await content.getByRole('button', { name: 'Review Card mentions', exact: true }).click();
+	await expect(content.getByText('No Card mentions to review.', { exact: true })).toBeVisible();
+	await expect(content.getByRole('alert')).toHaveCount(0);
+});
+
+test('ROS-014 reviews repeated AI entity suggestions, dismisses unchanged snapshots and explicitly links a selected Card', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor, prince } = await mentionWorkspace(page, context);
+	state.autoLinkingEnabled = false;
+	state.entityDetectionEnabled = true;
+	state.entityResolution = 'ambiguous_existing_match';
+	await editor.fill('🌹 Alys and Alys');
+	const panel = content.getByRole('region', { name: 'AI-generated entity suggestions' });
+	await expect(panel).toBeVisible();
+	await expect(panel.getByRole('button', { name: 'Show occurrence 2' })).toBeVisible();
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+	await panel.getByRole('button', { name: 'Dismiss entity Alys' }).click();
+	const count = state.entityDetections;
+	await content.getByRole('button', { name: 'Find entities', exact: true }).click();
+	await expect(
+		content.getByText('No entity suggestions to review.', { exact: true })
+	).toBeVisible();
+	await expect(panel).toHaveCount(0);
+	expect(state.entityDetections).toBe(count + 1);
+	await editor.fill('🌹 Alys and Alys returned');
+	await expect(panel).toBeVisible();
+	await panel.getByRole('button', { name: 'Show occurrence 2' }).click();
+	await panel.getByRole('button', { name: 'Link to Prince Ivo' }).click();
+	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
+		'data-card-mention',
+		prince.id
+	);
+	await expect(editor.locator('[data-card-mention]')).toHaveText('Alys');
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain('cardMention');
+});
+
+test('ROS-014 creates a reviewed typed Card, preserves validation values, and keeps it through a failed mention save', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor, save } = await mentionWorkspace(page, context);
+	state.autoLinkingEnabled = false;
+	state.entityDetectionEnabled = true;
+	await editor.fill('Alys returned');
+	await content.getByRole('button', { name: 'Create Card for Alys' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Create Card from entity suggestion' });
+	await expect(dialog.getByLabel('Card name')).toHaveValue('Alys');
+	await dialog.getByLabel('Card name').fill('Alys the Scholar');
+	await dialog
+		.getByLabel('Card type', { exact: true })
+		.selectOption('00000000-0000-4000-8000-000000000030');
+	await dialog
+		.getByLabel('Subtype', { exact: true })
+		.selectOption('00000000-0000-4000-8000-000000000031');
+	state.createFailure = 422;
+	await dialog.getByRole('button', { name: 'Create Card', exact: true }).click();
+	await expect(dialog.getByText('Review the entity name.', { exact: true })).toBeVisible();
+	await expect(dialog.getByRole('alert')).toContainText('Unexpected Card issue.');
+	await expect(dialog.getByLabel('Card name')).toHaveValue('Alys the Scholar');
+	state.createFailure = 0;
+	await dialog.getByRole('button', { name: 'Create Card', exact: true }).click();
+	await expect(dialog.getByRole('status')).toContainText('was created');
+	expect(state.createdCards).toHaveLength(1);
+	expect(state.createBodies[1]).toMatchObject({
+		name: 'Alys the Scholar',
+		typeId: '00000000-0000-4000-8000-000000000030',
+		subtypeId: '00000000-0000-4000-8000-000000000031'
+	});
+	state.failure = 422;
+	await dialog.getByRole('button', { name: 'Link created Card to selected occurrence' }).click();
+	await expect(dialog).toHaveCount(0);
+	await expect(editor.locator('[data-card-mention]')).toHaveText('Alys');
+	await save.click();
+	await expect(content.getByRole('alert')).toContainText('The selected Card is unavailable.');
+	expect(state.createdCards).toHaveLength(1);
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(1);
+	await save.click();
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain('cardMention');
+	expect(state.createdCards).toHaveLength(1);
+});
+
+test('ROS-014 disabled and provider failure states preserve ordinary writing and saving', async ({
+	page,
+	context
+}) => {
+	const { state, content, editor } = await mentionWorkspace(page, context);
+	state.autoLinkingEnabled = false;
+	await content.getByRole('button', { name: 'Find entities', exact: true }).click();
+	await expect(content.getByText(/Entity detection is disabled/)).toBeVisible();
+	expect(state.entityDetections).toBe(0);
+	state.entityDetectionEnabled = true;
+	state.entityFailure = 503;
+	await content.getByRole('button', { name: 'Find entities', exact: true }).click();
+	await expect(content.getByRole('alert')).toContainText('Entity provider unavailable.');
+	await expect(content.getByRole('alert')).toContainText('Retry entity detection.');
+	await editor.fill('Alys keeps writing');
+	await expect.poll(() => JSON.stringify(state.items[0].data)).toContain('Alys keeps writing');
+	await expect(editor.locator('[data-card-mention]')).toHaveCount(0);
+});
 
 test('ROS-013 automatically links unique names, persists exact nodes, and keeps removed links as text', async ({
 	page,
@@ -845,7 +1135,9 @@ test('ROS-013 automatic ambiguity requires a choice and selected mentions can be
 	await editor.press('End');
 	await editor.press('ArrowLeft');
 	await content.getByRole('button', { name: 'Replace Card mention', exact: true }).click();
-	await editor.fill('@Silver prince');
+	await expect(editor).toHaveText('@Silver');
+	await editor.press('End');
+	await editor.pressSequentially(' prince');
 	await page.getByRole('option', { name: /Prince Ivo/ }).click();
 	await expect(editor.locator('[data-card-mention]')).toHaveAttribute(
 		'data-card-mention',

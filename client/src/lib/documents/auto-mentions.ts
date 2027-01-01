@@ -275,8 +275,14 @@ export class AutoMentionCoordinator {
 						details.code === 'auto_linking_disabled'
 							? 'Automatic linking is disabled. Use Review Card mentions to choose links.'
 							: [
-									details.message || 'Unable to detect Card mentions.',
-									...Object.values(details.fieldErrors ?? {}).flat()
+									...new Set(
+										[
+											details.message || 'Unable to detect Card mentions.',
+											...Object.values(details.fieldErrors ?? {}).flat()
+										]
+											.map((message) => message.trim())
+											.filter(Boolean)
+									)
 								].join(' ')
 				});
 			}

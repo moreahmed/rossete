@@ -2,7 +2,8 @@
 
 ## Status
 
-Proposed — implementation-ready architecture and API contract.
+API and editor workflow implemented, with a configurable LLM integration using
+Groq initially. Deployment requires a server-side API key.
 
 ## Source and traceability
 
@@ -18,6 +19,32 @@ Proposed — implementation-ready architecture and API contract.
 The Rossete repository and ClickUp workspace were inspected. The ClickUp task is in Wisteria → Rossete → Development. Its description references the generic feature acceptance criteria and SRS sections above; it has no subtasks or comments. Its recorded blockers are ROS-003, ROS-004, ROS-005, and ROS-010. ROS-012 and ROS-013 are related capabilities, not recorded prerequisites.
 
 The repository root `README.md` could not be retrieved from the configured repository path. The SRS, `docs/tech-stack.md`, ROS-012/013 architecture documents, and the ROS-003/004/010/012/013 contracts were inspected. No existing ROS-014 architecture document or contract was found. The SRS and existing contracts are the authoritative design context; no implementation details are assumed.
+
+## AI integration decision
+
+The implementation checkout had World AI preferences but no backend AI provider
+integration. During implementation, the user explicitly approved API-key-based
+LLM integration, initially using Groq, with a replaceable provider boundary.
+This supersedes the original assumption that an AI integration already existed.
+
+Keep reusable LLM transport in the backend platform layer and the extraction
+prompt, source anchoring, and entity validation in the content-block feature.
+Provider, API key, model, and base URL are server configuration; credentials are
+never sent to the browser. Groq is the initial provider, while an explicitly
+configured OpenAI-compatible endpoint can use the same HTTP implementation.
+Providers using different protocols can implement the LLM interface without
+changing the entity API or editor. No vendor SDK or additional service is needed.
+
+Missing credentials leave nonempty eligible snapshots in the existing `503`
+unavailable state; ordinary editing and saving remain available. Empty eligible
+snapshots still succeed without invoking an extractor. Model output remains
+untrusted even when the provider enforces JSON output.
+
+Groq's [compatibility documentation](https://console.groq.com/docs/openai),
+[structured output documentation](https://console.groq.com/docs/structured-outputs),
+and [model catalog](https://console.groq.com/docs/models) were consulted for the
+HTTP adapter. The default model is configurable and does not form part of the
+public feature contract.
 
 ## Problem
 
@@ -50,7 +77,7 @@ ROS-014 detects candidate entities in supported document text, checks them again
 ## Product and architecture decisions
 
 1. **Detection is an advisory read operation.** ROS-014 returns ephemeral suggestions. It does not mutate document blocks, Cards, preferences, or a suggestion table.
-2. **Use the existing AI integration.** Entity extraction is semantic and AI-assisted, unlike ROS-013's deterministic exact matching. Invoke the existing backend AI integration/provider abstraction. Do not add an AI vendor, model dependency, service, queue, or vector database for this feature.
+2. **Use a replaceable AI integration.** Entity extraction is semantic and AI-assisted, unlike ROS-013's deterministic exact matching. Invoke the backend LLM abstraction, initially configured for Groq as explicitly approved by the user. Keep provider credentials and transport outside the feature and preserve the public API when switching providers. Do not add a vendor SDK, service, queue, or vector database.
 3. **World context is server-derived.** Resolve the canonical ROS-009 document and its World from the route/document record. Never trust a World ID embedded in submitted content or prompt context.
 4. **World preference is authoritative.** Run detection only when `ai.entityDetectionEnabled` is true and AI assistance is not disabled by the applicable World policy. Do not infer defaults in the client. ROS-003 remains the sole owner of preference storage and updates.
 5. **Do not conflate detection with auto-linking.** ROS-013 matches existing Card names/aliases exactly and may convert unique matches according to `ai.autoLinkingEnabled`. ROS-014 identifies entity mentions semantically, then reports whether they appear new, match an existing Card, or have ambiguous existing matches. ROS-014 never auto-links.

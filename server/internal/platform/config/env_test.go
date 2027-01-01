@@ -124,9 +124,45 @@ func TestLoadRejectsInvalidMediaMaxUploadBytes(t *testing.T) {
 	}
 }
 
+func TestLoadLLMConfiguration(t *testing.T) {
+	isolateConfigEnvironment(t)
+	t.Chdir(t.TempDir())
+	cfg, err := Load()
+	if err != nil || cfg.LLM.Provider != "groq" || cfg.LLM.Model != "openai/gpt-oss-20b" || cfg.LLM.BaseURL != "https://api.groq.com/openai/v1" || cfg.LLM.APIKey != "" {
+		t.Fatalf("unexpected LLM defaults or load error")
+	}
+	t.Setenv(EnvGroqAPIKey, "fallback-key")
+	cfg, err = Load()
+	if err != nil || cfg.LLM.APIKey != "fallback-key" {
+		t.Fatal("Groq key fallback failed")
+	}
+	t.Setenv(EnvLLMAPIKey, "explicit-key")
+	t.Setenv(EnvLLMModel, "chosen-model")
+	cfg, err = Load()
+	if err != nil || cfg.LLM.APIKey != "explicit-key" || cfg.LLM.Model != "chosen-model" {
+		t.Fatal("explicit provider values lost")
+	}
+	t.Setenv(EnvLLMAPIKey, "")
+	t.Setenv(EnvLLMProvider, "openai-compatible")
+	t.Setenv(EnvLLMBaseURL, "https://llm.example/v1")
+	cfg, err = Load()
+	if err != nil || cfg.LLM.APIKey != "" {
+		t.Fatal("Groq credentials leaked into alternate provider")
+	}
+	t.Setenv(EnvLLMModel, "")
+	if _, err := Load(); err == nil {
+		t.Fatal("compatible provider accepted implicit model")
+	}
+	t.Setenv(EnvLLMProvider, "unknown")
+	if _, err := Load(); err == nil {
+		t.Fatal("unknown provider accepted")
+	}
+}
+
 func isolateConfigEnvironment(t *testing.T) {
 	t.Helper()
 	keys := []string{
+		EnvLLMProvider, EnvLLMAPIKey, EnvLLMModel, EnvLLMBaseURL, EnvGroqAPIKey,
 		EnvAddr,
 		EnvCORSOrigins,
 		EnvSuperAdminUsername,

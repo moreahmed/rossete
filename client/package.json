@@ -22,6 +22,7 @@
 		"test:sync": "playwright test --config playwright.sync.config.ts",
 		"test:sync-browser": "playwright test --config playwright.sync-browser.config.ts",
 		"test:auto-mentions": "node --test --test-isolation=none tests/auto-mentions.test.ts",
+		"test:entity-detection": "node --test --test-isolation=none tests/entity-detection.test.ts",
 		"test": "npm run test:e2e"
 	},
 	"devDependencies": {

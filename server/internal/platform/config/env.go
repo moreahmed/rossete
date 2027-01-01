@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+	"rossete/internal/platform/llm"
 )
 
 // Environment variable names used by the server.
@@ -20,6 +21,11 @@ const (
 	EnvDatabaseURL         = "ROSSETE_DATABASE_URL"
 	EnvMediaDir            = "ROSSETE_MEDIA_DIR"
 	EnvMediaMaxUploadBytes = "ROSSETE_MEDIA_MAX_UPLOAD_BYTES"
+	EnvLLMProvider         = "ROSSETE_LLM_PROVIDER"
+	EnvLLMAPIKey           = "ROSSETE_LLM_API_KEY"
+	EnvLLMModel            = "ROSSETE_LLM_MODEL"
+	EnvLLMBaseURL          = "ROSSETE_LLM_BASE_URL"
+	EnvGroqAPIKey          = "GROQ_API_KEY"
 )
 
 const (
@@ -38,6 +44,7 @@ type Env struct {
 	DatabaseURL         string
 	MediaDir            string
 	MediaMaxUploadBytes int64
+	LLM                 llm.Config
 }
 
 // Load reads server configuration from environment variables and an optional
@@ -57,6 +64,21 @@ func Load() (Env, error) {
 		maxUploadBytes = parsed
 	}
 
+	llmConfig := llm.Config{Provider: strings.ToLower(envOr(EnvLLMProvider, "groq")), APIKey: strings.TrimSpace(os.Getenv(EnvLLMAPIKey)), Model: strings.TrimSpace(os.Getenv(EnvLLMModel)), BaseURL: strings.TrimSpace(os.Getenv(EnvLLMBaseURL))}
+	if llmConfig.Provider == "groq" {
+		if llmConfig.APIKey == "" {
+			llmConfig.APIKey = strings.TrimSpace(os.Getenv(EnvGroqAPIKey))
+		}
+		if llmConfig.Model == "" {
+			llmConfig.Model = llm.DefaultGroqModel
+		}
+		if llmConfig.BaseURL == "" {
+			llmConfig.BaseURL = llm.DefaultGroqBaseURL
+		}
+	}
+	if _, err := llm.New(llmConfig); err != nil {
+		return Env{}, err
+	}
 	return Env{
 		Addr:                envOr(EnvAddr, defaultAddr),
 		CORSOrigins:         splitCSV(envOr(EnvCORSOrigins, defaultCORSOrigins)),
@@ -66,6 +88,7 @@ func Load() (Env, error) {
 		DatabaseURL:         strings.TrimSpace(os.Getenv(EnvDatabaseURL)),
 		MediaDir:            strings.TrimSpace(os.Getenv(EnvMediaDir)),
 		MediaMaxUploadBytes: maxUploadBytes,
+		LLM:                 llmConfig,
 	}, nil
 }
 

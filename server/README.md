@@ -1,5 +1,45 @@
 # Rossete server
 
+## Entity detection integration (ROS-014)
+
+`POST /api/v1/worlds/{worldId}/documents/{documentId}/entity-detections` is a
+read-only, authenticated endpoint requiring the content collection `If-Match`.
+World AI preferences and effective document write permission are checked before
+extraction. Suggestions never create Cards or modify document content.
+
+Groq is the initial provider, using API key authentication. Configure
+`ROSSETE_LLM_API_KEY` (or `GROQ_API_KEY`) in the server's untracked `.env` or secret
+manager. The default model is `openai/gpt-oss-20b`, with base URL
+`https://api.groq.com/openai/v1`; model and endpoint are configurable. No live
+provider request is made at startup. Without a key, nonempty eligible text returns
+`503 entity_detection_unavailable`; empty or fully excluded text succeeds with no
+suggestions. Ordinary writing and saving remain available.
+
+The provider-neutral `llm.JSONProvider` interface owns JSON generation. The Groq
+adapter uses Chat Completions with JSON object mode, then validates all output.
+Set `ROSSETE_LLM_PROVIDER=openai-compatible`, `ROSSETE_LLM_MODEL`, and
+`ROSSETE_LLM_BASE_URL` to switch to another compatible service with its own key.
+Services using other wire formats implement `JSONProvider` and are selected in
+the factory; document and Card feature logic remains unchanged. The Groq key
+fallback applies only when provider is `groq`. Endpoints require HTTPS except
+loopback development addresses, and redirects are never followed.
+
+The extractor receives only eligible text with excluded code/link/URL/mention
+characters replaced by spaces, preserving Unicode code-point offsets. The model
+receives source text as untrusted JSON data and returns grouped entities with
+exact source strings and their 1-based occurrence ordinals. The application
+deterministically anchors those strings to Unicode ranges; the model does not
+calculate offsets. The adapter preserves grouping for contextually distinct
+entities sharing a name. The server validates grounding, exclusions, ranges, overlaps, schema,
+and limits, then resolves active readable Cards in the canonical document World.
+Each occurrence is limited to 200 Unicode code points so its exact original text
+can be preserved as the ROS-012 mention label when the user accepts it.
+Provider adapters must honor the request context and cap their HTTP response
+body at 1 MiB before returning it. HTTP has a 25-second timeout, the service applies a 30-second deadline, and
+validates the same size limit before decoding. Rate limits may return
+`EntityExtractionError{RateLimited: true, RetryAfterSeconds: ...}`; other
+provider errors map to safe 503 responses without logging provider error text.
+
 Go HTTP API for Rossete. ROS-001 implements platform-admin user account administration and authentication for `super_admin`, `platform_admin`, and `user` accounts.
 
 ## Run
@@ -31,6 +71,11 @@ Variables already set in the process environment take precedence over values in 
 | `ROSSETE_MEDIA_DIR` | yes | Persistent directory for uploaded media originals and thumbnails (back it up with PostgreSQL) |
 | `ROSSETE_MEDIA_MAX_UPLOAD_BYTES` | no (default `20971520`) | Maximum accepted upload size in bytes (20 MiB default) |
 | `ROSSETE_CORS_ORIGINS` | no (default `http://localhost:5173,http://localhost:4173`) | Comma-separated allowed browser origins |
+| `ROSSETE_LLM_PROVIDER` | no (default `groq`) | `groq` or `openai-compatible` |
+| `ROSSETE_LLM_API_KEY` | for AI detection | Provider API key; never sent to clients |
+| `GROQ_API_KEY` | no | Groq-only fallback when `ROSSETE_LLM_API_KEY` is unset |
+| `ROSSETE_LLM_MODEL` | no for Groq | Groq default `openai/gpt-oss-20b`; explicit model required for compatible services |
+| `ROSSETE_LLM_BASE_URL` | no for Groq | Groq default `https://api.groq.com/openai/v1`; explicit URL required for compatible services |
 
 The server requires PostgreSQL and fails at startup if the database URL, stable token
 signing secret, or media storage directory is missing. It applies the embedded migrations on startup and records completed

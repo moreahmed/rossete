@@ -21,6 +21,7 @@ import (
 	"rossete/internal/platform/config"
 	"rossete/internal/platform/httpapi"
 	"rossete/internal/platform/httpx"
+	"rossete/internal/platform/llm"
 	"rossete/migrations"
 
 	_ "github.com/lib/pq"
@@ -124,6 +125,11 @@ func main() {
 	contentBlockService.SetMediaAccess(mediaService)
 	contentBlockService.SetCardAccess(cardService)
 	contentBlockService.SetMentionDetection(cardService, worldService)
+	llmProvider, err := llm.New(cfg.LLM)
+	if err != nil {
+		logger.Fatalf("initialize LLM integration: %v", err)
+	}
+	contentBlockService.SetEntityExtractor(contentblocks.NewLLMEntityExtractor(llmProvider))
 	contentBlockHandler := contentblocks.NewHandler(contentBlockService, authManager, logger)
 
 	searchRepo := search.NewPostgresRepository(db)
